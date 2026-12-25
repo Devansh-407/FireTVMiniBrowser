@@ -68,10 +68,18 @@ class MainActivity : AppCompatActivity() {
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 
+    @Volatile
     private var cursorMode = false
     private var cursorX = 320f
     private var cursorY = 200f
     private val cursorStep = 30f
+
+    @Volatile
+    private var currentTitleSnapshot: String = "New Tab"
+    @Volatile
+    private var currentUrlSnapshot: String = ""
+    @Volatile
+    private var tabCountSnapshot: Int = 1
 
     private var remoteServer: LocalRemoteServer? = null
 
@@ -194,6 +202,9 @@ class MainActivity : AppCompatActivity() {
             )
         )
         etUrl.setText(active.webView.url.orEmpty())
+        currentTitleSnapshot = active.title
+        currentUrlSnapshot = active.webView.url.orEmpty()
+        tabCountSnapshot = tabs.size
         rebuildTabStrip()
     }
 
@@ -227,6 +238,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun rebuildTabStrip() {
+        tabCountSnapshot = tabs.size
         tabStrip.removeAllViews()
         val inflater = LayoutInflater.from(this)
         tabs.forEachIndexed { index, tab ->
@@ -292,6 +304,7 @@ class MainActivity : AppCompatActivity() {
                 super.onPageStarted(view, url, favicon)
                 if (view == currentWebView() && !url.isNullOrBlank()) {
                     etUrl.setText(url)
+                    currentUrlSnapshot = url
                 }
             }
 
@@ -302,11 +315,15 @@ class MainActivity : AppCompatActivity() {
                     val pageTitle = view?.title?.trim().orEmpty()
                     if (pageTitle.isNotEmpty()) {
                         tab.title = pageTitle
+                        if (view == currentWebView()) {
+                            currentTitleSnapshot = pageTitle
+                        }
                         rebuildTabStrip()
                     }
                 }
                 if (view == currentWebView() && !url.isNullOrBlank()) {
                     etUrl.setText(url)
+                    currentUrlSnapshot = url
                 }
             }
         }
@@ -323,6 +340,9 @@ class MainActivity : AppCompatActivity() {
                 val tab = tabs.firstOrNull { it.webView == view } ?: return
                 if (!title.isNullOrBlank()) {
                     tab.title = title.trim()
+                    if (view == currentWebView()) {
+                        currentTitleSnapshot = tab.title
+                    }
                     rebuildTabStrip()
                 }
             }
@@ -676,16 +696,16 @@ class MainActivity : AppCompatActivity() {
             port = 8080,
             listener = object : LocalRemoteServer.RemoteActionListener {
                 override fun getStateJson(): JSONObject {
-                    val active = tabs.getOrNull(activeTabIndex)
+                    // Never call WebView methods from a background thread! Use UI-updated snapshots.
                     val shortcutsArr = JSONArray()
-                    ShortcutStore.load(this@MainActivity).forEach {
+                    ShortcutStore.load(applicationContext).forEach {
                         shortcutsArr.put(JSONObject().put("label", it.label).put("url", it.url))
                     }
                     return JSONObject()
-                        .put("title", active?.title ?: "")
-                        .put("url", active?.webView?.url ?: "")
-                        .put("activeTab", activeTabIndex)
-                        .put("tabCount", tabs.size)
+                        .put("title", currentTitleSnapshot)
+                        .put("url", currentUrlSnapshot)
+                        .put("activeTab", activeTabIndex.coerceAtLeast(0))
+                        .put("tabCount", tabCountSnapshot.coerceAtLeast(1))
                         .put("cursor", cursorMode)
                         .put("shortcuts", shortcutsArr)
                 }

@@ -62,8 +62,9 @@ class LocalRemoteServer(
     }
 
     private fun handleClient(socket: Socket) {
-        socket.use { s ->
-            s.soTimeout = 5000
+        try {
+            socket.use { s ->
+                s.soTimeout = 5000
             val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
             val out = s.getOutputStream()
 
@@ -142,6 +143,9 @@ class LocalRemoteServer(
                     writeResponse(out, 404, "text/plain", "Not Found")
                 }
             }
+            }
+        } catch (_: Exception) {
+            // Ignore dropped/malformed client requests so the TV app never crashes
         }
     }
 
