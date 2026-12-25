@@ -5,6 +5,8 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -14,6 +16,7 @@ import java.util.concurrent.Executors
 
 class LocalRemoteServer(
     private val port: Int = 8080,
+    private val udpMousePort: Int = 8081,
     private val listener: RemoteActionListener
 ) {
 
@@ -30,17 +33,51 @@ class LocalRemoteServer(
     @Volatile
     private var running = false
     private var serverSocket: ServerSocket? = null
+    private var udpSocket: DatagramSocket? = null
     private val executor = Executors.newCachedThreadPool()
 
     fun start() {
         if (running) return
         running = true
+        // Reliable HTTP server for buttons, tabs, links, voice, shortcuts, and state
         executor.execute {
             try {
                 serverSocket = ServerSocket(port)
                 while (running) {
                     val client = serverSocket?.accept() ?: break
                     executor.execute { handleClient(client) }
+                }
+            } catch (_: Exception) {
+                // Socket closed on stop()
+            }
+        }
+        // Ultra-low-latency UDP channel for 60fps real-time phone mousepad movement
+        executor.execute {
+            try {
+                val sock = DatagramSocket(udpMousePort)
+                udpSocket = sock
+                val buf = ByteArray(128)
+                while (running) {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    sock.receive(pkt)
+                    val msg = String(pkt.data, 0, pkt.length, Charsets.UTF_8).trim()
+                    if (msg.startsWith("M:")) {
+                        val parts = msg.substring(2).split(",")
+                        if (parts.size >= 2) {
+                            val dx = parts[0].toFloatOrNull() ?: 0f
+                            val dy = parts[1].toFloatOrNull() ?: 0f
+                            if (dx != 0f || dy != 0f) {
+                                listener.onMouseEvent(dx, dy, click = false, scrollY = 0)
+                            }
+                        }
+                    } else if (msg == "C") {
+                        listener.onMouseEvent(0f, 0f, click = true, scrollY = 0)
+                    } else if (msg.startsWith("S:")) {
+                        val sy = msg.substring(2).toIntOrNull() ?: 0
+                        if (sy != 0) {
+                            listener.onMouseEvent(0f, 0f, click = false, scrollY = sy)
+                        }
+                    }
                 }
             } catch (_: Exception) {
                 // Socket closed on stop()
@@ -54,7 +91,12 @@ class LocalRemoteServer(
             serverSocket?.close()
         } catch (_: Exception) {
         }
+        try {
+            udpSocket?.close()
+        } catch (_: Exception) {
+        }
         serverSocket = null
+        udpSocket = null
     }
 
     fun getLocalUrl(): String {

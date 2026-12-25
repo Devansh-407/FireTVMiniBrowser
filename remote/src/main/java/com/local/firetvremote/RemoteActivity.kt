@@ -24,7 +24,10 @@ import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URL
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -37,6 +40,10 @@ class RemoteActivity : AppCompatActivity() {
     private lateinit var shortcutsContainer: LinearLayout
 
     private val executor = Executors.newSingleThreadExecutor()
+    private val udpExecutor = Executors.newSingleThreadExecutor()
+    private var udpSocket: DatagramSocket? = null
+    private var cachedIpStr: String = ""
+    private var cachedInetAddr: InetAddress? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -173,7 +180,7 @@ class RemoteActivity : AppCompatActivity() {
                     pendingDy += dy
 
                     val now = SystemClock.uptimeMillis()
-                    if (now - lastSendTime >= 35 && (abs(pendingDx) >= 1f || abs(pendingDy) >= 1f)) {
+                    if (now - lastSendTime >= 16 && (abs(pendingDx) >= 0.5f || abs(pendingDy) >= 0.5f)) {
                         sendMouse(pendingDx, pendingDy, click = false, scrollY = 0)
                         pendingDx = 0f
                         pendingDy = 0f
@@ -253,15 +260,40 @@ class RemoteActivity : AppCompatActivity() {
     }
 
     private fun sendMouse(dx: Float, dy: Float, click: Boolean, scrollY: Int) {
-        postJson(
-            "/api/mouse",
-            JSONObject()
-                .put("dx", dx.toDouble())
-                .put("dy", dy.toDouble())
-                .put("click", click)
-                .put("scrollY", scrollY),
-            refreshAfter = click || scrollY != 0
-        )
+        // Ultra-low-latency UDP fire-and-forget (zero TCP handshake, zero HTTP lag!)
+        val ip = getTvIp()
+        val msg = when {
+            click -> "C"
+            scrollY != 0 -> "S:$scrollY"
+            else -> "M:${"%.1f".format(dx)},${"%.1f".format(dy)}"
+        }
+        udpExecutor.execute {
+            try {
+                if (udpSocket == null) {
+                    udpSocket = DatagramSocket()
+                }
+                if (cachedIpStr != ip || cachedInetAddr == null) {
+                    cachedInetAddr = InetAddress.getByName(ip)
+                    cachedIpStr = ip
+                }
+                val bytes = msg.toByteArray(Charsets.UTF_8)
+                val pkt = DatagramPacket(bytes, bytes.size, cachedInetAddr, 8081)
+                udpSocket?.send(pkt)
+            } catch (_: Exception) {
+                // Ignore transient packet drop on Wi-Fi
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        try {
+            udpSocket?.close()
+        } catch (_: Exception) {
+        }
+        udpSocket = null
+        udpExecutor.shutdownNow()
+        executor.shutdownNow()
+        super.onDestroy()
     }
 
     private fun postJson(

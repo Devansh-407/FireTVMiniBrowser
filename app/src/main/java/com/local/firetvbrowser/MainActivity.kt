@@ -72,7 +72,14 @@ class MainActivity : AppCompatActivity() {
     private var cursorMode = false
     private var cursorX = 320f
     private var cursorY = 200f
-    private val cursorStep = 30f
+
+    // Smooth 60fps D-pad cursor state (stops scrolling immediately on key release!)
+    private var holdingLeft = false
+    private var holdingRight = false
+    private var holdingUp = false
+    private var holdingDown = false
+    private var cursorVelocity = 6f
+    private var cursorLoopRunning = false
 
     @Volatile
     private var currentTitleSnapshot: String = "New Tab"
@@ -80,7 +87,7 @@ class MainActivity : AppCompatActivity() {
     private var currentUrlSnapshot: String = ""
     @Volatile
     private var tabCountSnapshot: Int = 1
-    private var pageTextZoom: Int = 105
+    private var pageTextZoom: Int = 90
 
     private var remoteServer: LocalRemoteServer? = null
 
@@ -90,7 +97,7 @@ class MainActivity : AppCompatActivity() {
 
         rootContainer = findViewById(R.id.rootContainer)
         pageTextZoom = getSharedPreferences("firetv_browser_prefs", MODE_PRIVATE)
-            .getInt("text_zoom", 105)
+            .getInt("text_zoom_v2", 90)
             .coerceIn(70, 150)
         toolbar = findViewById(R.id.toolbar)
         tabStripScroll = findViewById(R.id.tabStripScroll)
@@ -103,6 +110,7 @@ class MainActivity : AppCompatActivity() {
         btnShortcuts = findViewById(R.id.btnShortcuts)
         btnCursor = findViewById(R.id.btnCursor)
         cursorView = findViewById(R.id.cursorView)
+        cursorView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
 
         bindControls()
         startRemoteServer()
@@ -543,7 +551,7 @@ class MainActivity : AppCompatActivity() {
         }
         menu.add(Menu.NONE, zoomInId, 103, "Zoom + (now ${pageTextZoom}%)")
         menu.add(Menu.NONE, zoomOutId, 104, "Zoom -")
-        menu.add(Menu.NONE, zoomResetId, 105, "Zoom Reset (105%)")
+        menu.add(Menu.NONE, zoomResetId, 105, "Zoom Reset (90%)")
         if (tabs.size > 1) {
             menu.add(Menu.NONE, closeCurrentTabId, 106, "× Close current tab")
         }
@@ -561,7 +569,7 @@ class MainActivity : AppCompatActivity() {
                 removeId -> showRemoveShortcutDialog()
                 zoomInId -> applyTextZoom(pageTextZoom + 10)
                 zoomOutId -> applyTextZoom(pageTextZoom - 10)
-                zoomResetId -> applyTextZoom(105)
+                zoomResetId -> applyTextZoom(90)
                 closeCurrentTabId -> closeTab(activeTabIndex)
                 else -> {
                     val picked = shortcuts.getOrNull(menuItem.itemId)
@@ -579,7 +587,7 @@ class MainActivity : AppCompatActivity() {
         pageTextZoom = newZoom.coerceIn(70, 150)
         getSharedPreferences("firetv_browser_prefs", MODE_PRIVATE)
             .edit()
-            .putInt("text_zoom", pageTextZoom)
+            .putInt("text_zoom_v2", pageTextZoom)
             .apply()
         tabs.forEach { it.webView.settings.textZoom = pageTextZoom }
         Toast.makeText(this, "Text size: ${pageTextZoom}%", Toast.LENGTH_SHORT).show()
@@ -626,20 +634,84 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    // ---- Full-window Floating Cursor (clicks toolbar, tabs, × close, AND webpages) ----
+    // ---- Full-window GPU-Accelerated 60fps Floating Cursor ----
+    private fun clearCursorHolds() {
+        holdingLeft = false
+        holdingRight = false
+        holdingUp = false
+        holdingDown = false
+        cursorVelocity = 6f
+    }
+
+    private fun moveCursorTo(x: Float, y: Float) {
+        val maxX = (rootContainer.width - cursorView.width).coerceAtLeast(0).toFloat()
+        val maxY = (rootContainer.height - cursorView.height).coerceAtLeast(0).toFloat()
+        cursorX = x.coerceIn(0f, maxX)
+        cursorY = y.coerceIn(0f, maxY)
+        cursorView.translationX = cursorX
+        cursorView.translationY = cursorY
+    }
+
+    private val cursorFrameRunnable = object : Runnable {
+        override fun run() {
+            if (!cursorMode || (!holdingLeft && !holdingRight && !holdingUp && !holdingDown)) {
+                cursorLoopRunning = false
+                cursorVelocity = 6f
+                return
+            }
+
+            // Smooth acceleration: gentle for small clicks, fast across the TV screen
+            cursorVelocity = (cursorVelocity + 0.9f).coerceAtMost(22f)
+            var dx = 0f
+            var dy = 0f
+            if (holdingLeft) dx -= cursorVelocity
+            if (holdingRight) dx += cursorVelocity
+            if (holdingUp) dy -= cursorVelocity
+            if (holdingDown) dy += cursorVelocity
+
+            val h = rootContainer.height.toFloat().coerceAtLeast(1f)
+            val edgeZone = h * 0.14f
+            var scrolled = false
+
+            // Controlled edge scroll: ONLY while actively holding Up/Down near top/bottom edge.
+            // Stops INSTANTLY the moment you release the remote button!
+            if (holdingDown && cursorY >= h - cursorView.height - edgeZone) {
+                currentWebView()?.scrollBy(0, 16)
+                scrolled = true
+            } else if (holdingUp && cursorY <= edgeZone) {
+                currentWebView()?.scrollBy(0, -16)
+                scrolled = true
+            }
+
+            if (!scrolled || dx != 0f) {
+                moveCursorTo(cursorX + dx, cursorY + dy)
+            }
+
+            cursorView.postOnAnimation(this)
+        }
+    }
+
+    private fun ensureCursorLoop() {
+        if (!cursorLoopRunning && cursorMode) {
+            cursorLoopRunning = true
+            cursorView.postOnAnimation(cursorFrameRunnable)
+        }
+    }
+
     private fun toggleCursorMode() {
         cursorMode = !cursorMode
+        clearCursorHolds()
         if (cursorMode) {
-            cursorX = (rootContainer.width / 2f).coerceAtLeast(40f)
-            cursorY = (rootContainer.height / 2f).coerceAtLeast(40f)
-            cursorView.x = cursorX
-            cursorView.y = cursorY
+            moveCursorTo(
+                (rootContainer.width / 2f).coerceAtLeast(40f),
+                (rootContainer.height / 2f).coerceAtLeast(40f)
+            )
             cursorView.visibility = View.VISIBLE
             cursorView.bringToFront()
             btnCursor.text = "Cursor ON"
             Toast.makeText(
                 this,
-                "D-pad moves cursor over whole app (tabs, ×, page). OK clicks, Back exits.",
+                "Smooth Cursor ON (OK clicks, Menu toggles, Back exits)",
                 Toast.LENGTH_SHORT
             ).show()
         } else {
@@ -649,15 +721,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            // Remote Rewind / Fast-Forward (or Page Up / Down) switches tabs directly!
-            when (event.keyCode) {
+        val code = event.keyCode
+        val action = event.action
+
+        // Handle key release FIRST so edge scrolling & cursor movement stop instantly!
+        if (action == KeyEvent.ACTION_UP && cursorMode) {
+            when (code) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> { holdingLeft = false; return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { holdingRight = false; return true }
+                KeyEvent.KEYCODE_DPAD_UP -> { holdingUp = false; return true }
+                KeyEvent.KEYCODE_DPAD_DOWN -> { holdingDown = false; return true }
+            }
+        }
+
+        if (action == KeyEvent.ACTION_DOWN) {
+            // Remote Rewind / Fast-Forward (or Page Up / Down) switches tabs directly
+            // Menu / Play-Pause quickly toggles smooth Cursor Mode anywhere (great when trapped in A-Z selectors!)
+            when (code) {
                 KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_PAGE_UP -> {
                     switchRelativeTab(-1)
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_PAGE_DOWN -> {
                     switchRelativeTab(1)
+                    return true
+                }
+                KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    toggleCursorMode()
                     return true
                 }
                 KeyEvent.KEYCODE_SEARCH -> {
@@ -667,42 +757,18 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (cursorMode) {
-                val maxX = (rootContainer.width - cursorView.width).coerceAtLeast(0).toFloat()
-                val maxY = (rootContainer.height - cursorView.height).coerceAtLeast(0).toFloat()
-                when (event.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        cursorX = (cursorX - cursorStep).coerceIn(0f, maxX)
-                        cursorView.x = cursorX
-                        return true
-                    }
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        cursorX = (cursorX + cursorStep).coerceIn(0f, maxX)
-                        cursorView.x = cursorX
-                        return true
-                    }
-                    KeyEvent.KEYCODE_DPAD_UP -> {
-                        if (cursorY <= 8f) {
-                            currentWebView()?.scrollBy(0, -140)
-                        } else {
-                            cursorY = (cursorY - cursorStep).coerceIn(0f, maxY)
-                            cursorView.y = cursorY
-                        }
-                        return true
-                    }
-                    KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (cursorY >= maxY - 8f) {
-                            currentWebView()?.scrollBy(0, 140)
-                        } else {
-                            cursorY = (cursorY + cursorStep).coerceIn(0f, maxY)
-                            cursorView.y = cursorY
-                        }
-                        return true
-                    }
+                when (code) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> { holdingLeft = true; ensureCursorLoop(); return true }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> { holdingRight = true; ensureCursorLoop(); return true }
+                    KeyEvent.KEYCODE_DPAD_UP -> { holdingUp = true; ensureCursorLoop(); return true }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> { holdingDown = true; ensureCursorLoop(); return true }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                        simulateTapOnRoot(
-                            cursorX + cursorView.width / 2f,
-                            cursorY + cursorView.height / 2f
-                        )
+                        if (event.repeatCount == 0) {
+                            simulateTapOnRoot(
+                                cursorX + cursorView.width / 2f,
+                                cursorY + cursorView.height / 2f
+                            )
+                        }
                         return true
                     }
                     KeyEvent.KEYCODE_BACK -> {
@@ -713,6 +779,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun onPause() {
+        clearCursorHolds()
+        super.onPause()
     }
 
     private fun simulateTapOnRoot(x: Float, y: Float) {
@@ -808,20 +879,16 @@ class MainActivity : AppCompatActivity() {
                         }
                         if (!cursorMode && (dx != 0f || dy != 0f || click)) {
                             cursorMode = true
-                            cursorX = (rootContainer.width / 2f).coerceAtLeast(40f)
-                            cursorY = (rootContainer.height / 2f).coerceAtLeast(40f)
+                            moveCursorTo(
+                                (rootContainer.width / 2f).coerceAtLeast(40f),
+                                (rootContainer.height / 2f).coerceAtLeast(40f)
+                            )
                             cursorView.visibility = View.VISIBLE
                             cursorView.bringToFront()
                             btnCursor.text = "Cursor ON"
                         }
                         if (dx != 0f || dy != 0f) {
-                            val maxX = (rootContainer.width - cursorView.width).coerceAtLeast(0).toFloat()
-                            val maxY = (rootContainer.height - cursorView.height).coerceAtLeast(0).toFloat()
-                            cursorX = (cursorX + dx).coerceIn(0f, maxX)
-                            cursorY = (cursorY + dy).coerceIn(0f, maxY)
-                            cursorView.x = cursorX
-                            cursorView.y = cursorY
-                            cursorView.bringToFront()
+                            moveCursorTo(cursorX + dx, cursorY + dy)
                         }
                         if (click) {
                             simulateTapOnRoot(
