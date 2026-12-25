@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Mini Browser</string>
-    <string name="default_home">https://duckduckgo.com</string>
+    <string name="default_home">https://www.google.com</string>
     <string name="url_hint">Enter URL or search...</string>
 </resources>

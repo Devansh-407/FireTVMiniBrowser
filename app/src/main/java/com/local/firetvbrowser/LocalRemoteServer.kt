@@ -24,6 +24,7 @@ class LocalRemoteServer(
         fun onAddShortcut(label: String, url: String)
         fun onRemoveShortcut(index: Int)
         fun onVoiceText(text: String)
+        fun onMouseEvent(dx: Float, dy: Float, click: Boolean, scrollY: Int)
     }
 
     @Volatile
@@ -137,6 +138,14 @@ class LocalRemoteServer(
                 method == "POST" && path == "/api/shortcut/delete" -> {
                     val idx = extractJsonOrParam(body, query, "index").toIntOrNull()
                     if (idx != null) listener.onRemoveShortcut(idx)
+                    writeResponse(out, 200, "application/json", """{"ok":true}""")
+                }
+                method == "POST" && path == "/api/mouse" -> {
+                    val dx = extractJsonOrParam(body, query, "dx").toFloatOrNull() ?: 0f
+                    val dy = extractJsonOrParam(body, query, "dy").toFloatOrNull() ?: 0f
+                    val click = extractJsonOrParam(body, query, "click") == "true"
+                    val scrollY = extractJsonOrParam(body, query, "scrollY").toIntOrNull() ?: 0
+                    listener.onMouseEvent(dx, dy, click, scrollY)
                     writeResponse(out, 200, "application/json", """{"ok":true}""")
                 }
                 else -> {

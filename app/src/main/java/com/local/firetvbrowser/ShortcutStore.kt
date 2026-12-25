@@ -11,9 +11,9 @@ object ShortcutStore {
     private const val KEY_SHORTCUTS = "shortcuts_json"
 
     private val defaultShortcuts = listOf(
-        ShortcutItem("DuckDuckGo", "https://duckduckgo.com"),
-        ShortcutItem("Wikipedia", "https://en.wikipedia.org"),
-        ShortcutItem("YouTube", "https://m.youtube.com")
+        ShortcutItem("Google", "https://www.google.com"),
+        ShortcutItem("YouTube", "https://m.youtube.com"),
+        ShortcutItem("Wikipedia", "https://en.wikipedia.org")
     )
 
     fun load(context: Context): MutableList<ShortcutItem> {

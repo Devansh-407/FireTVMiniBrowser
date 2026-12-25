@@ -164,7 +164,7 @@ class MainActivity : AppCompatActivity() {
         return when {
             trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) -> trimmed
             trimmed.contains(" ") || !trimmed.contains(".") -> {
-                "https://duckduckgo.com/?q=" + Uri.encode(trimmed)
+                "https://www.google.com/search?q=" + Uri.encode(trimmed)
             }
             else -> "https://$trimmed"
         }
@@ -188,7 +188,37 @@ class MainActivity : AppCompatActivity() {
         return tab
     }
 
-    private fun selectTab(index: Int) {
+    private fun closeTab(index: Int) {
+        if (index !in tabs.indices) return
+        if (tabs.size == 1) {
+            tabs[0].webView.loadUrl(getString(R.string.default_home))
+            return
+        }
+        val removed = tabs.removeAt(index)
+        removed.webView.stopLoading()
+        removed.webView.destroy()
+
+        val nextIndex = when {
+            activeTabIndex > index -> activeTabIndex - 1
+            activeTabIndex >= tabs.size -> tabs.lastIndex
+            else -> activeTabIndex
+        }
+        val focusCloseIdx = index.coerceAtMost(tabs.lastIndex)
+        selectTab(nextIndex, focusCloseTabIndex = focusCloseIdx)
+    }
+
+    private fun switchRelativeTab(delta: Int) {
+        if (tabs.size <= 1) return
+        val next = (activeTabIndex + delta + tabs.size) % tabs.size
+        selectTab(next)
+        Toast.makeText(
+            this,
+            "Tab ${next + 1}/${tabs.size}: ${tabs[next].title}",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun selectTab(index: Int, focusCloseTabIndex: Int? = null) {
         if (index !in tabs.indices) return
         activeTabIndex = index
         val active = tabs[index]
@@ -205,42 +235,14 @@ class MainActivity : AppCompatActivity() {
         currentTitleSnapshot = active.title
         currentUrlSnapshot = active.webView.url.orEmpty()
         tabCountSnapshot = tabs.size
-        rebuildTabStrip()
+        rebuildTabStrip(focusCloseTabIndex)
     }
 
-    private fun switchRelativeTab(delta: Int) {
-        if (tabs.size <= 1) return
-        val next = (activeTabIndex + delta + tabs.size) % tabs.size
-        selectTab(next)
-        Toast.makeText(
-            this,
-            "Tab ${next + 1}/${tabs.size}: ${tabs[next].title}",
-            Toast.LENGTH_SHORT
-        ).show()
-    }
-
-    private fun closeTab(index: Int) {
-        if (index !in tabs.indices) return
-        if (tabs.size == 1) {
-            tabs[0].webView.loadUrl(getString(R.string.default_home))
-            return
-        }
-        val removed = tabs.removeAt(index)
-        removed.webView.stopLoading()
-        removed.webView.destroy()
-
-        val nextIndex = when {
-            activeTabIndex > index -> activeTabIndex - 1
-            activeTabIndex >= tabs.size -> tabs.lastIndex
-            else -> activeTabIndex
-        }
-        selectTab(nextIndex)
-    }
-
-    private fun rebuildTabStrip() {
+    private fun rebuildTabStrip(focusCloseTabIndex: Int? = null) {
         tabCountSnapshot = tabs.size
         tabStrip.removeAllViews()
         val inflater = LayoutInflater.from(this)
+        var closeButtonToFocus: View? = null
         tabs.forEachIndexed { index, tab ->
             val itemView = inflater.inflate(R.layout.item_tab, tabStrip, false)
             val titleView = itemView.findViewById<TextView>(R.id.tvTabTitle)
@@ -257,7 +259,13 @@ class MainActivity : AppCompatActivity() {
 
             titleView.setOnClickListener { selectTab(index) }
             closeView.setOnClickListener { closeTab(index) }
+            if (focusCloseTabIndex == index) {
+                closeButtonToFocus = closeView
+            }
             tabStrip.addView(itemView)
+        }
+        closeButtonToFocus?.let { target ->
+            tabStrip.post { target.requestFocus() }
         }
     }
 
@@ -764,6 +772,37 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onVoiceText(text: String) {
                     runOnUiThread { applyVoiceInput(text) }
+                }
+
+                override fun onMouseEvent(dx: Float, dy: Float, click: Boolean, scrollY: Int) {
+                    runOnUiThread {
+                        if (scrollY != 0) {
+                            currentWebView()?.scrollBy(0, scrollY)
+                        }
+                        if (!cursorMode && (dx != 0f || dy != 0f || click)) {
+                            cursorMode = true
+                            cursorX = (rootContainer.width / 2f).coerceAtLeast(40f)
+                            cursorY = (rootContainer.height / 2f).coerceAtLeast(40f)
+                            cursorView.visibility = View.VISIBLE
+                            cursorView.bringToFront()
+                            btnCursor.text = "Cursor ON"
+                        }
+                        if (dx != 0f || dy != 0f) {
+                            val maxX = (rootContainer.width - cursorView.width).coerceAtLeast(0).toFloat()
+                            val maxY = (rootContainer.height - cursorView.height).coerceAtLeast(0).toFloat()
+                            cursorX = (cursorX + dx).coerceIn(0f, maxX)
+                            cursorY = (cursorY + dy).coerceIn(0f, maxY)
+                            cursorView.x = cursorX
+                            cursorView.y = cursorY
+                            cursorView.bringToFront()
+                        }
+                        if (click) {
+                            simulateTapOnRoot(
+                                cursorX + cursorView.width / 2f,
+                                cursorY + cursorView.height / 2f
+                            )
+                        }
+                    }
                 }
             }
         )

@@ -1,13 +1,18 @@
 package com.local.firetvremote
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognizerIntent
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
@@ -22,6 +27,7 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 class RemoteActivity : AppCompatActivity() {
 
@@ -39,6 +45,14 @@ class RemoteActivity : AppCompatActivity() {
         }
     }
 
+    // Touchpad state
+    private var lastTouchX = 0f
+    private var lastTouchY = 0f
+    private var totalMove = 0f
+    private var pendingDx = 0f
+    private var pendingDy = 0f
+    private var lastSendTime = 0L
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_remote)
@@ -49,6 +63,7 @@ class RemoteActivity : AppCompatActivity() {
         shortcutsContainer = findViewById(R.id.shortcutsContainer)
 
         bindButtons()
+        bindTouchpad()
     }
 
     override fun onResume() {
@@ -71,11 +86,23 @@ class RemoteActivity : AppCompatActivity() {
 
     private fun baseUrl(): String = "http://${getTvIp()}:8080"
 
+    private fun vibrateTap(v: View) {
+        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+    }
+
     private fun bindButtons() {
-        findViewById<Button>(R.id.btnIp).setOnClickListener { showIpDialog() }
-        findViewById<Button>(R.id.btnSpeak).setOnClickListener { startPhoneVoice() }
-        findViewById<Button>(R.id.btnOpenHere).setOnClickListener { sendLink(newTab = false) }
-        findViewById<Button>(R.id.btnOpenNewTab).setOnClickListener { sendLink(newTab = true) }
+        findViewById<Button>(R.id.btnIp).setOnClickListener {
+            vibrateTap(it); showIpDialog()
+        }
+        findViewById<Button>(R.id.btnSpeak).setOnClickListener {
+            vibrateTap(it); startPhoneVoice()
+        }
+        findViewById<Button>(R.id.btnOpenHere).setOnClickListener {
+            vibrateTap(it); sendLink(newTab = false)
+        }
+        findViewById<Button>(R.id.btnOpenNewTab).setOnClickListener {
+            vibrateTap(it); sendLink(newTab = true)
+        }
 
         etLink.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
@@ -86,22 +113,95 @@ class RemoteActivity : AppCompatActivity() {
             }
         }
 
-        findViewById<Button>(R.id.btnUp).setOnClickListener { sendKey("up") }
-        findViewById<Button>(R.id.btnDown).setOnClickListener { sendKey("down") }
-        findViewById<Button>(R.id.btnLeft).setOnClickListener { sendKey("left") }
-        findViewById<Button>(R.id.btnRight).setOnClickListener { sendKey("right") }
-        findViewById<Button>(R.id.btnOk).setOnClickListener { sendKey("ok") }
-        findViewById<Button>(R.id.btnBack).setOnClickListener { sendKey("back") }
-        findViewById<Button>(R.id.btnReload).setOnClickListener { sendKey("reload") }
-        findViewById<Button>(R.id.btnHome).setOnClickListener { sendKey("home") }
-        findViewById<Button>(R.id.btnPrevTab).setOnClickListener { sendKey("prev_tab") }
-        findViewById<Button>(R.id.btnNextTab).setOnClickListener { sendKey("next_tab") }
-        findViewById<Button>(R.id.btnCloseTab).setOnClickListener { sendKey("close_tab") }
-        findViewById<Button>(R.id.btnCursor).setOnClickListener { sendKey("cursor") }
-        findViewById<Button>(R.id.btnAddShortcut).setOnClickListener { showAddShortcutDialog() }
+        findViewById<Button>(R.id.btnMouseClick).setOnClickListener {
+            vibrateTap(it); sendMouse(0f, 0f, click = true, scrollY = 0)
+        }
+        findViewById<Button>(R.id.btnScrollUp).setOnClickListener {
+            vibrateTap(it); sendMouse(0f, 0f, click = false, scrollY = -320)
+        }
+        findViewById<Button>(R.id.btnScrollDown).setOnClickListener {
+            vibrateTap(it); sendMouse(0f, 0f, click = false, scrollY = 320)
+        }
+
+        findViewById<Button>(R.id.btnBack).setOnClickListener {
+            vibrateTap(it); sendKey("back")
+        }
+        findViewById<Button>(R.id.btnReload).setOnClickListener {
+            vibrateTap(it); sendKey("reload")
+        }
+        findViewById<Button>(R.id.btnHome).setOnClickListener {
+            vibrateTap(it); sendKey("home")
+        }
+        findViewById<Button>(R.id.btnPrevTab).setOnClickListener {
+            vibrateTap(it); sendKey("prev_tab")
+        }
+        findViewById<Button>(R.id.btnNextTab).setOnClickListener {
+            vibrateTap(it); sendKey("next_tab")
+        }
+        findViewById<Button>(R.id.btnCloseTab).setOnClickListener {
+            vibrateTap(it); sendKey("close_tab")
+        }
+        findViewById<Button>(R.id.btnCursor).setOnClickListener {
+            vibrateTap(it); sendKey("cursor")
+        }
+        findViewById<Button>(R.id.btnAddShortcut).setOnClickListener {
+            vibrateTap(it); showAddShortcutDialog()
+        }
     }
 
-    // Uses phone's built-in Google Voice Recognition -> sends directly to Fire TV active tab/search!
+    @SuppressLint("ClickableViewAccessibility")
+    private fun bindTouchpad() {
+        val touchpad = findViewById<View>(R.id.touchpad)
+        touchpad.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+                    totalMove = 0f
+                    pendingDx = 0f
+                    pendingDy = 0f
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.x - lastTouchX) * 1.9f
+                    val dy = (event.y - lastTouchY) * 1.9f
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+                    totalMove += abs(dx) + abs(dy)
+                    pendingDx += dx
+                    pendingDy += dy
+
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastSendTime >= 35 && (abs(pendingDx) >= 1f || abs(pendingDy) >= 1f)) {
+                        sendMouse(pendingDx, pendingDy, click = false, scrollY = 0)
+                        pendingDx = 0f
+                        pendingDy = 0f
+                        lastSendTime = now
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    if (totalMove < 22f) {
+                        vibrateTap(v)
+                        sendMouse(0f, 0f, click = true, scrollY = 0)
+                    } else if (abs(pendingDx) >= 1f || abs(pendingDy) >= 1f) {
+                        sendMouse(pendingDx, pendingDy, click = false, scrollY = 0)
+                        pendingDx = 0f
+                        pendingDy = 0f
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
     private fun startPhoneVoice() {
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
@@ -125,25 +225,51 @@ class RemoteActivity : AppCompatActivity() {
             val spoken = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                 ?.firstOrNull()?.trim().orEmpty()
             if (spoken.isNotEmpty()) {
-                postJson("/api/voice", JSONObject().put("text", spoken))
-                Toast.makeText(this, "Sent to TV: $spoken", Toast.LENGTH_SHORT).show()
+                postJson(
+                    "/api/voice",
+                    JSONObject().put("text", spoken),
+                    successToast = "Sent to TV: $spoken"
+                )
             }
         }
     }
 
     private fun sendLink(newTab: Boolean) {
         val url = etLink.text?.toString()?.trim().orEmpty()
-        if (url.isEmpty()) return
-        postJson("/api/open", JSONObject().put("url", url).put("newTab", newTab))
+        if (url.isEmpty()) {
+            Toast.makeText(this, "Type a search or link first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        postJson(
+            "/api/open",
+            JSONObject().put("url", url).put("newTab", newTab),
+            successToast = if (newTab) "Opened in new tab" else "Opened on TV"
+        )
         etLink.setText("")
-        Toast.makeText(this, if (newTab) "Opened in new tab" else "Opened on TV", Toast.LENGTH_SHORT).show()
     }
 
     private fun sendKey(action: String) {
         postJson("/api/key", JSONObject().put("action", action))
     }
 
-    private fun postJson(path: String, payload: JSONObject) {
+    private fun sendMouse(dx: Float, dy: Float, click: Boolean, scrollY: Int) {
+        postJson(
+            "/api/mouse",
+            JSONObject()
+                .put("dx", dx.toDouble())
+                .put("dy", dy.toDouble())
+                .put("click", click)
+                .put("scrollY", scrollY),
+            refreshAfter = click || scrollY != 0
+        )
+    }
+
+    private fun postJson(
+        path: String,
+        payload: JSONObject,
+        successToast: String? = null,
+        refreshAfter: Boolean = true
+    ) {
         executor.execute {
             try {
                 val conn = (URL(baseUrl() + path).openConnection() as HttpURLConnection).apply {
@@ -154,13 +280,29 @@ class RemoteActivity : AppCompatActivity() {
                     setRequestProperty("Content-Type", "application/json")
                 }
                 conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-                conn.responseCode
+                val code = conn.responseCode
                 conn.disconnect()
-                mainHandler.postDelayed({ fetchState() }, 250)
+                if (code == 200) {
+                    if (successToast != null) {
+                        mainHandler.post {
+                            Toast.makeText(this, successToast, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    if (refreshAfter) {
+                        mainHandler.postDelayed({ fetchState() }, 250)
+                    }
+                } else {
+                    mainHandler.post {
+                        Toast.makeText(this, "TV error: HTTP $code", Toast.LENGTH_SHORT).show()
+                    }
+                }
             } catch (_: Exception) {
                 mainHandler.post {
                     tvStatus.text = "Not connected — open Mini Browser on TV (${getTvIp()})"
                     tvStatus.setTextColor(ContextCompat.getColor(this, R.color.danger))
+                    if (successToast != null) {
+                        Toast.makeText(this, "Not connected to TV (${getTvIp()})", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }
@@ -196,7 +338,8 @@ class RemoteActivity : AppCompatActivity() {
 
         tvStatus.text = "Connected: ${title.ifBlank { "Ready" }}"
         tvStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
-        tvTabInfo.text = "Tab ${activeTab + 1} of $tabCount" + if (cursorOn) "  •  Cursor ON" else ""
+        tvTabInfo.text =
+            "Mouse Pad  •  Tab ${activeTab + 1}/$tabCount" + if (cursorOn) "  •  Cursor ON" else ""
 
         shortcutsContainer.removeAllViews()
         val arr = st.optJSONArray("shortcuts") ?: return
@@ -225,8 +368,12 @@ class RemoteActivity : AppCompatActivity() {
                     marginEnd = dp(8)
                 }
                 setOnClickListener {
-                    postJson("/api/open", JSONObject().put("url", url).put("newTab", false))
-                    Toast.makeText(context, "Opening $label on TV", Toast.LENGTH_SHORT).show()
+                    vibrateTap(it)
+                    postJson(
+                        "/api/open",
+                        JSONObject().put("url", url).put("newTab", false),
+                        successToast = "Opening $label on TV"
+                    )
                 }
             }
 
@@ -237,6 +384,7 @@ class RemoteActivity : AppCompatActivity() {
                 setBackgroundResource(R.drawable.btn_danger_bg)
                 layoutParams = LinearLayout.LayoutParams(dp(50), dp(52))
                 setOnClickListener {
+                    vibrateTap(it)
                     postJson("/api/shortcut/delete", JSONObject().put("index", i))
                 }
             }
@@ -286,9 +434,9 @@ class RemoteActivity : AppCompatActivity() {
                 if (name.isNotEmpty() && url.isNotEmpty()) {
                     postJson(
                         "/api/shortcut/add",
-                        JSONObject().put("label", name).put("url", url)
+                        JSONObject().put("label", name).put("url", url),
+                        successToast = "Saved: $name"
                     )
-                    Toast.makeText(this, "Saved: $name", Toast.LENGTH_SHORT).show()
                 }
             }
             .setNegativeButton("Cancel", null)
