@@ -1,6 +1,7 @@
 package com.local.firetvbrowser
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
@@ -10,6 +11,7 @@ import android.os.Bundle
 import android.os.Message
 import android.os.SystemClock
 import android.provider.Settings
+import android.speech.RecognizerIntent
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.Menu
@@ -26,6 +28,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ProgressBar
@@ -33,6 +36,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
@@ -42,8 +47,9 @@ class MainActivity : AppCompatActivity() {
         var title: String = "New Tab"
     )
 
+    private lateinit var rootContainer: FrameLayout
     private lateinit var toolbar: View
-    private lateinit var tabStripScroll: View
+    private lateinit var tabStripScroll: HorizontalScrollView
     private lateinit var tabStrip: LinearLayout
     private lateinit var webContainer: FrameLayout
     private lateinit var webViewHost: FrameLayout
@@ -64,12 +70,15 @@ class MainActivity : AppCompatActivity() {
     private var cursorMode = false
     private var cursorX = 320f
     private var cursorY = 200f
-    private val cursorStep = 28f
+    private val cursorStep = 30f
+
+    private var remoteServer: LocalRemoteServer? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        rootContainer = findViewById(R.id.rootContainer)
         toolbar = findViewById(R.id.toolbar)
         tabStripScroll = findViewById(R.id.tabStripScroll)
         tabStrip = findViewById(R.id.tabStrip)
@@ -83,6 +92,7 @@ class MainActivity : AppCompatActivity() {
         cursorView = findViewById(R.id.cursorView)
 
         bindControls()
+        startRemoteServer()
 
         val initialUrl = intent?.getStringExtra(EXTRA_URL)
             ?.takeIf { it.isNotBlank() }
@@ -122,11 +132,13 @@ class MainActivity : AppCompatActivity() {
                 false
             }
         }
+        findViewById<Button>(R.id.btnVoice).setOnClickListener { startVoiceInput() }
         btnShortcuts.setOnClickListener { showShortcutsMenu() }
         findViewById<Button>(R.id.btnNewTab).setOnClickListener {
             createTab(getString(R.string.default_home), switchToTab = true)
         }
         btnCursor.setOnClickListener { toggleCursorMode() }
+        findViewById<Button>(R.id.btnRemote).setOnClickListener { showPhoneRemoteDialog() }
         findViewById<Button>(R.id.btnOverlay).setOnClickListener { launchOverlayMode() }
     }
 
@@ -184,6 +196,17 @@ class MainActivity : AppCompatActivity() {
         rebuildTabStrip()
     }
 
+    private fun switchRelativeTab(delta: Int) {
+        if (tabs.size <= 1) return
+        val next = (activeTabIndex + delta + tabs.size) % tabs.size
+        selectTab(next)
+        Toast.makeText(
+            this,
+            "Tab ${next + 1}/${tabs.size}: ${tabs[next].title}",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
     private fun closeTab(index: Int) {
         if (index !in tabs.indices) return
         if (tabs.size == 1) {
@@ -211,11 +234,12 @@ class MainActivity : AppCompatActivity() {
             val closeView = itemView.findViewById<TextView>(R.id.btnCloseTab)
 
             titleView.text = tab.title.ifBlank { "Tab ${index + 1}" }
-            itemView.isSelected = index == activeTabIndex
             if (index == activeTabIndex) {
-                itemView.setBackgroundColor(ContextCompat.getColor(this, R.color.tab_active))
+                titleView.setBackgroundColor(ContextCompat.getColor(this, R.color.tab_active))
+                titleView.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
             } else {
-                itemView.setBackgroundResource(R.drawable.btn_selector)
+                titleView.setBackgroundResource(R.drawable.btn_selector)
+                titleView.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
             }
 
             titleView.setOnClickListener { selectTab(index) }
@@ -256,7 +280,6 @@ class MainActivity : AppCompatActivity() {
             ): Boolean {
                 val uri = request?.url ?: return false
                 val scheme = uri.scheme?.lowercase().orEmpty()
-                // Keep all http/https navigation inside this app.
                 return if (scheme == "http" || scheme == "https") {
                     false
                 } else {
@@ -303,7 +326,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            // Capture target="_blank" and window.open() as a new tab inside THIS app.
             override fun onCreateWindow(
                 view: WebView?,
                 isDialog: Boolean,
@@ -351,6 +373,95 @@ class MainActivity : AppCompatActivity() {
         return webView
     }
 
+    // ---- Voice Command (context-aware: URL bar on home screen, site search on YouTube/Google/etc.) ----
+    private fun startVoiceInput() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak URL or search...")
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_VOICE_INPUT)
+        } catch (_: Exception) {
+            Toast.makeText(
+                this,
+                "Voice input not available on this Fire TV. Use Phone Remote to type/speak!",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_VOICE_INPUT && resultCode == Activity.RESULT_OK) {
+            val matches = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val spoken = matches?.firstOrNull()?.trim().orEmpty()
+            if (spoken.isNotEmpty()) {
+                applyVoiceInput(spoken)
+            }
+        }
+    }
+
+    private fun isHomeUrl(url: String?): Boolean {
+        val u = url?.trim()?.lowercase().orEmpty()
+        if (u.isEmpty() || u == "about:blank") return true
+        val home = getString(R.string.default_home).trim().lowercase().removeSuffix("/")
+        val clean = u.substringBefore("?").removeSuffix("/")
+        return clean == home || clean == "$home/"
+    }
+
+    private fun applyVoiceInput(spoken: String) {
+        val wv = currentWebView()
+        val url = wv?.url.orEmpty()
+
+        // On app home/new-tab screen -> put voice text into the URL/search bar and go!
+        if (wv == null || isHomeUrl(url)) {
+            etUrl.setText(spoken)
+            wv?.loadUrl(normalizeUrlOrSearch(spoken))
+            Toast.makeText(this, "Searching: $spoken", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        // On active websites (YouTube, Google, etc.) -> inject into focused/site search box.
+        val quoted = JSONObject.quote(spoken)
+        val js = """
+            (function() {
+              var text = $quoted;
+              var target = document.activeElement;
+              var isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+              if (!isInput) {
+                target = document.querySelector('input#search, input[name="search_query"], textarea[name="q"], input[name="q"], input[type="search"]');
+              }
+              if (!target) return false;
+              target.focus();
+              if (target.isContentEditable) {
+                target.textContent = text;
+              } else {
+                target.value = text;
+              }
+              target.dispatchEvent(new Event('input', { bubbles: true }));
+              target.dispatchEvent(new Event('change', { bubbles: true }));
+              var form = target.closest('form');
+              if (form) { form.submit(); }
+              return true;
+            })();
+        """.trimIndent()
+
+        wv.evaluateJavascript(js) { result ->
+            if (result != "true") {
+                // Fallback to URL/search bar if page has no search input.
+                etUrl.setText(spoken)
+                wv.loadUrl(normalizeUrlOrSearch(spoken))
+            }
+            Toast.makeText(this, "Voice: $spoken", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // ---- Shortcuts Dropdown ----
     private fun showShortcutsMenu() {
         val shortcuts = ShortcutStore.load(this)
         val popup = PopupMenu(this, btnShortcuts)
@@ -362,11 +473,15 @@ class MainActivity : AppCompatActivity() {
         val addId = 1000
         val saveCurrentId = 1001
         val removeId = 1002
+        val closeCurrentTabId = 1003
 
         menu.add(Menu.NONE, addId, 100, "+ Add shortcut...")
         menu.add(Menu.NONE, saveCurrentId, 101, "★ Bookmark current page")
         if (shortcuts.isNotEmpty()) {
-            menu.add(Menu.NONE, removeId, 102, "🗑 Remove shortcut...")
+            menu.add(Menu.NONE, removeId, 102, "Remove shortcut...")
+        }
+        if (tabs.size > 1) {
+            menu.add(Menu.NONE, closeCurrentTabId, 103, "× Close current tab")
         }
 
         popup.setOnMenuItemClickListener { menuItem ->
@@ -374,11 +489,13 @@ class MainActivity : AppCompatActivity() {
                 addId -> showAddShortcutDialog(prefillLabel = "", prefillUrl = "")
                 saveCurrentId -> {
                     val active = tabs.getOrNull(activeTabIndex)
-                    val url = active?.webView?.url.orEmpty()
-                    val title = active?.title.orEmpty()
-                    showAddShortcutDialog(prefillLabel = title, prefillUrl = url)
+                    showAddShortcutDialog(
+                        prefillLabel = active?.title.orEmpty(),
+                        prefillUrl = active?.webView?.url.orEmpty()
+                    )
                 }
                 removeId -> showRemoveShortcutDialog()
+                closeCurrentTabId -> closeTab(activeTabIndex)
                 else -> {
                     val picked = shortcuts.getOrNull(menuItem.itemId)
                     if (picked != null) {
@@ -408,9 +525,8 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "Enter both label and URL", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
-                val url = normalizeUrlOrSearch(rawUrl)
                 val list = ShortcutStore.load(this)
-                list.add(ShortcutItem(label, url))
+                list.add(ShortcutItem(label, normalizeUrlOrSearch(rawUrl)))
                 ShortcutStore.save(this, list)
                 Toast.makeText(this, "Saved shortcut: $label", Toast.LENGTH_SHORT).show()
             }
@@ -433,16 +549,22 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    // ---- Full-window Floating Cursor (clicks toolbar, tabs, × close, AND webpages) ----
     private fun toggleCursorMode() {
         cursorMode = !cursorMode
         if (cursorMode) {
-            cursorX = (webContainer.width / 2f).coerceAtLeast(40f)
-            cursorY = (webContainer.height / 2f).coerceAtLeast(40f)
+            cursorX = (rootContainer.width / 2f).coerceAtLeast(40f)
+            cursorY = (rootContainer.height / 2f).coerceAtLeast(40f)
             cursorView.x = cursorX
             cursorView.y = cursorY
             cursorView.visibility = View.VISIBLE
+            cursorView.bringToFront()
             btnCursor.text = "Cursor ON"
-            Toast.makeText(this, "D-pad moves cursor, OK clicks, Back exits cursor", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                "D-pad moves cursor over whole app (tabs, ×, page). OK clicks, Back exits.",
+                Toast.LENGTH_SHORT
+            ).show()
         } else {
             cursorView.visibility = View.GONE
             btnCursor.text = "Cursor"
@@ -450,65 +572,185 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (cursorMode && event.action == KeyEvent.ACTION_DOWN) {
-            val maxX = (webContainer.width - cursorView.width).coerceAtLeast(0).toFloat()
-            val maxY = (webContainer.height - cursorView.height).coerceAtLeast(0).toFloat()
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            // Remote Rewind / Fast-Forward (or Page Up / Down) switches tabs directly!
             when (event.keyCode) {
-                KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    cursorX = (cursorX - cursorStep).coerceIn(0f, maxX)
-                    cursorView.x = cursorX
+                KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_PAGE_UP -> {
+                    switchRelativeTab(-1)
                     return true
                 }
-                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    cursorX = (cursorX + cursorStep).coerceIn(0f, maxX)
-                    cursorView.x = cursorX
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_PAGE_DOWN -> {
+                    switchRelativeTab(1)
                     return true
                 }
-                KeyEvent.KEYCODE_DPAD_UP -> {
-                    if (cursorY <= 20f) {
-                        currentWebView()?.scrollBy(0, -140)
-                    } else {
-                        cursorY = (cursorY - cursorStep).coerceIn(0f, maxY)
-                        cursorView.y = cursorY
+                KeyEvent.KEYCODE_SEARCH -> {
+                    startVoiceInput()
+                    return true
+                }
+            }
+
+            if (cursorMode) {
+                val maxX = (rootContainer.width - cursorView.width).coerceAtLeast(0).toFloat()
+                val maxY = (rootContainer.height - cursorView.height).coerceAtLeast(0).toFloat()
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        cursorX = (cursorX - cursorStep).coerceIn(0f, maxX)
+                        cursorView.x = cursorX
+                        return true
                     }
-                    return true
-                }
-                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    if (cursorY >= maxY - 20f) {
-                        currentWebView()?.scrollBy(0, 140)
-                    } else {
-                        cursorY = (cursorY + cursorStep).coerceIn(0f, maxY)
-                        cursorView.y = cursorY
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        cursorX = (cursorX + cursorStep).coerceIn(0f, maxX)
+                        cursorView.x = cursorX
+                        return true
                     }
-                    return true
-                }
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                    simulateTapOnCurrentWebView(
-                        cursorX + cursorView.width / 2f,
-                        cursorY + cursorView.height / 2f
-                    )
-                    return true
-                }
-                KeyEvent.KEYCODE_BACK -> {
-                    toggleCursorMode()
-                    return true
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        if (cursorY <= 8f) {
+                            currentWebView()?.scrollBy(0, -140)
+                        } else {
+                            cursorY = (cursorY - cursorStep).coerceIn(0f, maxY)
+                            cursorView.y = cursorY
+                        }
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (cursorY >= maxY - 8f) {
+                            currentWebView()?.scrollBy(0, 140)
+                        } else {
+                            cursorY = (cursorY + cursorStep).coerceIn(0f, maxY)
+                            cursorView.y = cursorY
+                        }
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        simulateTapOnRoot(
+                            cursorX + cursorView.width / 2f,
+                            cursorY + cursorView.height / 2f
+                        )
+                        return true
+                    }
+                    KeyEvent.KEYCODE_BACK -> {
+                        toggleCursorMode()
+                        return true
+                    }
                 }
             }
         }
         return super.dispatchKeyEvent(event)
     }
 
-    private fun simulateTapOnCurrentWebView(x: Float, y: Float) {
-        val wv = currentWebView() ?: return
+    private fun simulateTapOnRoot(x: Float, y: Float) {
         val downTime = SystemClock.uptimeMillis()
         val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
         val up = MotionEvent.obtain(downTime, downTime + 40, MotionEvent.ACTION_UP, x, y, 0)
-        wv.dispatchTouchEvent(down)
-        wv.dispatchTouchEvent(up)
+        rootContainer.dispatchTouchEvent(down)
+        rootContainer.dispatchTouchEvent(up)
         down.recycle()
         up.recycle()
     }
 
+    // ---- Built-in Mobile Remote Server (works on any phone over Wi-Fi) ----
+    private fun startRemoteServer() {
+        val server = LocalRemoteServer(
+            port = 8080,
+            listener = object : LocalRemoteServer.RemoteActionListener {
+                override fun getStateJson(): JSONObject {
+                    val active = tabs.getOrNull(activeTabIndex)
+                    val shortcutsArr = JSONArray()
+                    ShortcutStore.load(this@MainActivity).forEach {
+                        shortcutsArr.put(JSONObject().put("label", it.label).put("url", it.url))
+                    }
+                    return JSONObject()
+                        .put("title", active?.title ?: "")
+                        .put("url", active?.webView?.url ?: "")
+                        .put("activeTab", activeTabIndex)
+                        .put("tabCount", tabs.size)
+                        .put("cursor", cursorMode)
+                        .put("shortcuts", shortcutsArr)
+                }
+
+                override fun onNavigate(urlOrQuery: String, openNewTab: Boolean) {
+                    runOnUiThread {
+                        val normalized = normalizeUrlOrSearch(urlOrQuery)
+                        if (openNewTab) {
+                            createTab(normalized, switchToTab = true)
+                        } else {
+                            currentWebView()?.loadUrl(normalized)
+                        }
+                    }
+                }
+
+                override fun onKeyAction(action: String) {
+                    runOnUiThread {
+                        when (action) {
+                            "up" -> sendKey(KeyEvent.KEYCODE_DPAD_UP)
+                            "down" -> sendKey(KeyEvent.KEYCODE_DPAD_DOWN)
+                            "left" -> sendKey(KeyEvent.KEYCODE_DPAD_LEFT)
+                            "right" -> sendKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+                            "ok" -> sendKey(KeyEvent.KEYCODE_DPAD_CENTER)
+                            "back" -> onBackPressed()
+                            "reload" -> currentWebView()?.reload()
+                            "home" -> currentWebView()?.loadUrl(getString(R.string.default_home))
+                            "prev_tab" -> switchRelativeTab(-1)
+                            "next_tab" -> switchRelativeTab(1)
+                            "new_tab" -> createTab(getString(R.string.default_home), switchToTab = true)
+                            "close_tab" -> closeTab(activeTabIndex)
+                            "cursor" -> toggleCursorMode()
+                            "voice" -> startVoiceInput()
+                            "overlay" -> launchOverlayMode()
+                        }
+                    }
+                }
+
+                override fun onAddShortcut(label: String, url: String) {
+                    runOnUiThread {
+                        val list = ShortcutStore.load(this@MainActivity)
+                        list.add(ShortcutItem(label.trim(), normalizeUrlOrSearch(url)))
+                        ShortcutStore.save(this@MainActivity, list)
+                        Toast.makeText(this@MainActivity, "Shortcut added: $label", Toast.LENGTH_SHORT).show()
+                    }
+                }
+
+                override fun onRemoveShortcut(index: Int) {
+                    runOnUiThread {
+                        val list = ShortcutStore.load(this@MainActivity)
+                        if (index in list.indices) {
+                            list.removeAt(index)
+                            ShortcutStore.save(this@MainActivity, list)
+                        }
+                    }
+                }
+
+                override fun onVoiceText(text: String) {
+                    runOnUiThread { applyVoiceInput(text) }
+                }
+            }
+        )
+        remoteServer = server
+        server.start()
+    }
+
+    private fun sendKey(keyCode: Int) {
+        val down = KeyEvent(KeyEvent.ACTION_DOWN, keyCode)
+        val up = KeyEvent(KeyEvent.ACTION_UP, keyCode)
+        dispatchKeyEvent(down)
+        dispatchKeyEvent(up)
+    }
+
+    private fun showPhoneRemoteDialog() {
+        val url = remoteServer?.getLocalUrl() ?: "http://FIRE_TV_IP:8080"
+        AlertDialog.Builder(this)
+            .setTitle("Phone Remote (Same Wi-Fi)")
+            .setMessage(
+                "Open this link on your, Mummy's, or Papa's phone browser:\n\n" +
+                    "$url\n\n" +
+                    "Tip: In Chrome/Safari on the phone, tap 'Add to Home Screen' to save it as a phone app icon.\n" +
+                    "You can control D-pad, switch/close tabs, paste any link, and add shortcuts!"
+            )
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
+    // ---- Floating Overlay ----
     private fun launchOverlayMode() {
         if (!Settings.canDrawOverlays(this)) {
             AlertDialog.Builder(this)
@@ -559,6 +801,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        remoteServer?.stop()
+        remoteServer = null
         tabs.forEach { it.webView.destroy() }
         tabs.clear()
         super.onDestroy()
@@ -566,5 +810,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_URL = "extra_url"
+        private const val REQ_VOICE_INPUT = 7001
     }
 }
