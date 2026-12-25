@@ -23,11 +23,17 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Build Fire TV Browser APK and Phone Remote APK
+        run: gradle :app:assembleDebug :remote:assembleDebug --no-daemon
 
-      - name: Upload APK artifact
+      - name: Upload Fire TV Browser APK
         uses: actions/upload-artifact@v4
         with:
           name: FireTVMiniBrowser-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload Phone Remote APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FireTVRemote-phone-apk
+          path: remote/build/outputs/apk/debug/remote-debug.apk

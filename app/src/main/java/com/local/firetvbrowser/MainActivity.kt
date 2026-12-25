@@ -19,6 +19,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -386,12 +387,33 @@ class MainActivity : AppCompatActivity() {
             @Suppress("DEPRECATION")
             startActivityForResult(intent, REQ_VOICE_INPUT)
         } catch (_: Exception) {
+            // Fire OS removes Google's RecognizerIntent and reserves the physical mic button for Alexa.
+            // Best fallback on TV: focus the search/URL box and pop open the on-screen keyboard.
+            val wv = currentWebView()
+            if (wv != null && !isHomeUrl(wv.url)) {
+                wv.evaluateJavascript(
+                    "(function(){var el=document.querySelector('input#search,input[name=\"search_query\"],textarea[name=\"q\"],input[name=\"q\"],input[type=\"search\"]');if(el){el.focus();return true;}return false;})();"
+                ) { found ->
+                    if (found != "true") {
+                        focusUrlBarWithKeyboard()
+                    }
+                }
+            } else {
+                focusUrlBarWithKeyboard()
+            }
             Toast.makeText(
                 this,
-                "Voice input not available on this Fire TV. Use Phone Remote to type/speak!",
+                "Alexa owns TV mic. Use the Fire TV Remote phone app's Mic button for direct voice!",
                 Toast.LENGTH_LONG
             ).show()
         }
+    }
+
+    private fun focusUrlBarWithKeyboard() {
+        etUrl.requestFocus()
+        etUrl.setSelection(etUrl.text?.length ?: 0)
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(etUrl, InputMethodManager.SHOW_IMPLICIT)
     }
 
     @Deprecated("Deprecated in Java")
