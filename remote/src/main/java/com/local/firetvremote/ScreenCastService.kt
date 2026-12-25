@@ -124,13 +124,13 @@ class ScreenCastService : Service() {
         curWidth = w
         curHeight = h
 
-        virtualDisplay?.release()
-        imageReader?.close()
+        val oldReader = imageReader
+        oldReader?.setOnImageAvailableListener(null, null)
 
         val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
         imageReader = reader
         reader.setOnImageAvailableListener({ ir ->
-            if (!streaming.get()) return@setOnImageAvailableListener
+            if (!streaming.get() || ir !== imageReader) return@setOnImageAvailableListener
             val image = try {
                 ir.acquireLatestImage()
             } catch (_: Exception) {
@@ -147,13 +147,15 @@ class ScreenCastService : Service() {
                 val buffer = plane.buffer
                 val pixelStride = plane.pixelStride
                 val rowStride = plane.rowStride
-                val rowPadding = rowStride - pixelStride * w
-                val paddedWidth = w + rowPadding / pixelStride
+                val imgW = image.width
+                val imgH = image.height
+                val rowPadding = rowStride - pixelStride * imgW
+                val paddedWidth = imgW + rowPadding / pixelStride
 
-                val rawBmp = Bitmap.createBitmap(paddedWidth, h, Bitmap.Config.ARGB_8888)
+                val rawBmp = Bitmap.createBitmap(paddedWidth, imgH, Bitmap.Config.ARGB_8888)
                 rawBmp.copyPixelsFromBuffer(buffer)
-                val cropped = if (paddedWidth != w) {
-                    Bitmap.createBitmap(rawBmp, 0, 0, w, h).also { rawBmp.recycle() }
+                val cropped = if (paddedWidth != imgW) {
+                    Bitmap.createBitmap(rawBmp, 0, 0, imgW, imgH).also { rawBmp.recycle() }
                 } else {
                     rawBmp
                 }
@@ -169,23 +171,50 @@ class ScreenCastService : Service() {
                     out.write(bytes)
                     out.flush()
                 }
-            } catch (_: Exception) {
+            } catch (_: java.io.IOException) {
+                // TV disconnected / closed cast
                 stopCastingAndSelf()
+            } catch (_: Exception) {
+                // Skip a single bad/transition frame during rotation instead of crashing!
             } finally {
-                image.close()
+                try { image.close() } catch (_: Exception) {}
             }
         }, captureHandler)
 
-        virtualDisplay = mediaProjection?.createVirtualDisplay(
-            "FireTVCast",
-            w,
-            h,
-            dm.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader.surface,
-            null,
-            captureHandler
-        )
+        val existingDisplay = virtualDisplay
+        if (existingDisplay != null) {
+            // Reuse the SAME VirtualDisplay on rotation (Android 14+ crashes if you recreate it!)
+            try {
+                existingDisplay.resize(w, h, dm.densityDpi)
+                existingDisplay.setSurface(reader.surface)
+            } catch (_: Exception) {
+                // Fallback only if resize is rejected
+                try { existingDisplay.release() } catch (_: Exception) {}
+                virtualDisplay = mediaProjection?.createVirtualDisplay(
+                    "FireTVCast",
+                    w,
+                    h,
+                    dm.densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    reader.surface,
+                    null,
+                    captureHandler
+                )
+            }
+        } else {
+            virtualDisplay = mediaProjection?.createVirtualDisplay(
+                "FireTVCast",
+                w,
+                h,
+                dm.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                captureHandler
+            )
+        }
+
+        try { oldReader?.close() } catch (_: Exception) {}
     }
 
     private fun stopCastingAndSelf() {
