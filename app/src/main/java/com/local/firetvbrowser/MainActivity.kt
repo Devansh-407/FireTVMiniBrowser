@@ -316,7 +316,10 @@ class MainActivity : AppCompatActivity() {
         settings.userAgentString =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
         webView.setInitialScale(0)
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        // Keep WebView at default LAYER_TYPE_NONE (Activity is hardwareAccelerated="true").
+        // Setting LAYER_TYPE_HARDWARE on a WebView forces offscreen backing textures on Fire OS,
+        // which causes severe frame-by-frame video stutter while audio runs ahead!
+        webView.setLayerType(View.LAYER_TYPE_NONE, null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
         }
@@ -428,6 +431,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 customView = view
                 customViewCallback = callback
+                clearCursorHolds()
+                cursorView.visibility = View.GONE
                 toolbar.visibility = View.GONE
                 tabStripScroll.visibility = View.GONE
                 webContainer.visibility = View.GONE
@@ -441,6 +446,7 @@ class MainActivity : AppCompatActivity() {
                 toolbar.visibility = View.VISIBLE
                 tabStripScroll.visibility = View.VISIBLE
                 webContainer.visibility = View.VISIBLE
+                if (cursorMode) cursorView.visibility = View.VISIBLE
                 customViewCallback?.onCustomViewHidden()
                 customView = null
                 customViewCallback = null
