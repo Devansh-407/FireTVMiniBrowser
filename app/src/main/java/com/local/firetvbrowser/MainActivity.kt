@@ -80,6 +80,7 @@ class MainActivity : AppCompatActivity() {
     private var currentUrlSnapshot: String = ""
     @Volatile
     private var tabCountSnapshot: Int = 1
+    private var pageTextZoom: Int = 105
 
     private var remoteServer: LocalRemoteServer? = null
 
@@ -88,6 +89,9 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         rootContainer = findViewById(R.id.rootContainer)
+        pageTextZoom = getSharedPreferences("firetv_browser_prefs", MODE_PRIVATE)
+            .getInt("text_zoom", 105)
+            .coerceIn(70, 150)
         toolbar = findViewById(R.id.toolbar)
         tabStripScroll = findViewById(R.id.tabStripScroll)
         tabStrip = findViewById(R.id.tabStrip)
@@ -282,14 +286,18 @@ class MainActivity : AppCompatActivity() {
         settings.databaseEnabled = true
         settings.loadWithOverviewMode = true
         settings.useWideViewPort = true
+        settings.textZoom = pageTextZoom
         settings.builtInZoomControls = true
         settings.displayZoomControls = false
         settings.mediaPlaybackRequiresUserGesture = false
+        settings.cacheMode = WebSettings.LOAD_DEFAULT
         settings.setSupportMultipleWindows(true)
         settings.javaScriptCanOpenWindowsAutomatically = true
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         settings.userAgentString =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        webView.setInitialScale(0)
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
 
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
@@ -524,14 +532,20 @@ class MainActivity : AppCompatActivity() {
         val saveCurrentId = 1001
         val removeId = 1002
         val closeCurrentTabId = 1003
+        val zoomInId = 1004
+        val zoomOutId = 1005
+        val zoomResetId = 1006
 
         menu.add(Menu.NONE, addId, 100, "+ Add shortcut...")
         menu.add(Menu.NONE, saveCurrentId, 101, "★ Bookmark current page")
         if (shortcuts.isNotEmpty()) {
             menu.add(Menu.NONE, removeId, 102, "Remove shortcut...")
         }
+        menu.add(Menu.NONE, zoomInId, 103, "Zoom + (now ${pageTextZoom}%)")
+        menu.add(Menu.NONE, zoomOutId, 104, "Zoom -")
+        menu.add(Menu.NONE, zoomResetId, 105, "Zoom Reset (105%)")
         if (tabs.size > 1) {
-            menu.add(Menu.NONE, closeCurrentTabId, 103, "× Close current tab")
+            menu.add(Menu.NONE, closeCurrentTabId, 106, "× Close current tab")
         }
 
         popup.setOnMenuItemClickListener { menuItem ->
@@ -545,6 +559,9 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 removeId -> showRemoveShortcutDialog()
+                zoomInId -> applyTextZoom(pageTextZoom + 10)
+                zoomOutId -> applyTextZoom(pageTextZoom - 10)
+                zoomResetId -> applyTextZoom(105)
                 closeCurrentTabId -> closeTab(activeTabIndex)
                 else -> {
                     val picked = shortcuts.getOrNull(menuItem.itemId)
@@ -556,6 +573,16 @@ class MainActivity : AppCompatActivity() {
             true
         }
         popup.show()
+    }
+
+    private fun applyTextZoom(newZoom: Int) {
+        pageTextZoom = newZoom.coerceIn(70, 150)
+        getSharedPreferences("firetv_browser_prefs", MODE_PRIVATE)
+            .edit()
+            .putInt("text_zoom", pageTextZoom)
+            .apply()
+        tabs.forEach { it.webView.settings.textZoom = pageTextZoom }
+        Toast.makeText(this, "Text size: ${pageTextZoom}%", Toast.LENGTH_SHORT).show()
     }
 
     private fun showAddShortcutDialog(prefillLabel: String, prefillUrl: String) {
