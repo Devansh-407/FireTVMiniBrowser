@@ -110,7 +110,9 @@ class LocalRemoteServer(
         try {
             socket.use { s ->
                 s.tcpNoDelay = true
-                s.soTimeout = 10000
+                // No read timeout: static phone screens don't emit new frames every second,
+                // so a 10s timeout would wrongly disconnect the cast while reading/paused!
+                s.soTimeout = 0
                 val dis = DataInputStream(s.getInputStream())
                 val opts = BitmapFactory.Options().apply {
                     inPreferredConfig = Bitmap.Config.RGB_565

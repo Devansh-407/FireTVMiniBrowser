@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import java.io.ByteArrayOutputStream
@@ -34,6 +35,7 @@ class ScreenCastService : Service() {
     private var captureHandler: Handler? = null
     private var socket: Socket? = null
     private var dos: DataOutputStream? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private val streaming = AtomicBoolean(false)
     private var tvIp: String = "192.168.1.7"
@@ -83,6 +85,12 @@ class ScreenCastService : Service() {
         captureHandler = Handler(captureThread!!.looper)
         streaming.set(true)
         isCasting = true
+        try {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FireTVCast::WakeLock")
+                .apply { acquire(2 * 60 * 60 * 1000L) } // up to 2 hours max
+        } catch (_: Exception) {
+        }
 
         captureHandler?.post {
             try {
@@ -228,6 +236,10 @@ class ScreenCastService : Service() {
         try { mediaProjection?.stop() } catch (_: Exception) {}
         try { dos?.close() } catch (_: Exception) {}
         try { socket?.close() } catch (_: Exception) {}
+        try {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {}
+        wakeLock = null
         virtualDisplay = null
         imageReader = null
         mediaProjection = null
