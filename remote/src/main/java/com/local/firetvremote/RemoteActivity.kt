@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -75,6 +77,11 @@ class RemoteActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // When user re-opens TV Remote app while casting, automatically stop casting!
+        if (ScreenCastService.isCasting) {
+            startService(Intent(this, ScreenCastService::class.java).setAction(ScreenCastService.ACTION_STOP))
+            Toast.makeText(this, "Screen Cast stopped", Toast.LENGTH_SHORT).show()
+        }
         mainHandler.post(pollRunnable)
     }
 
@@ -98,6 +105,9 @@ class RemoteActivity : AppCompatActivity() {
     }
 
     private fun bindButtons() {
+        findViewById<Button>(R.id.btnCast).setOnClickListener {
+            vibrateTap(it); requestScreenCast()
+        }
         findViewById<Button>(R.id.btnIp).setOnClickListener {
             vibrateTap(it); showIpDialog()
         }
@@ -246,6 +256,12 @@ class RemoteActivity : AppCompatActivity() {
         }
     }
 
+    private fun requestScreenCast() {
+        val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        @Suppress("DEPRECATION")
+        startActivityForResult(mgr.createScreenCaptureIntent(), REQ_CAST)
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -253,12 +269,26 @@ class RemoteActivity : AppCompatActivity() {
             val spoken = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                 ?.firstOrNull()?.trim().orEmpty()
             if (spoken.isNotEmpty()) {
+                // Exact same behavior as "Type in Box": clears & writes directly into the focused TV textbox!
                 postJson(
-                    "/api/voice",
-                    JSONObject().put("text", spoken),
-                    successToast = "Sent to TV: $spoken"
+                    "/api/type",
+                    JSONObject().put("text", spoken).put("submit", true),
+                    successToast = "Typed in box: $spoken"
                 )
             }
+        } else if (requestCode == REQ_CAST && resultCode == Activity.RESULT_OK && data != null) {
+            val svcIntent = Intent(this, ScreenCastService::class.java)
+                .putExtra(ScreenCastService.EXTRA_RESULT_CODE, resultCode)
+                .putExtra(ScreenCastService.EXTRA_RESULT_DATA, data)
+                .putExtra(ScreenCastService.EXTRA_TV_IP, getTvIp())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(svcIntent)
+            } else {
+                startService(svcIntent)
+            }
+            Toast.makeText(this, "Casting to TV! Open TV Remote again to stop.", Toast.LENGTH_SHORT).show()
+            // Send phone app to background so user's phone screen starts projecting immediately
+            moveTaskToBack(true)
         }
     }
 
@@ -516,5 +546,6 @@ class RemoteActivity : AppCompatActivity() {
         private const val PREFS = "remote_prefs"
         private const val KEY_IP = "tv_ip"
         private const val REQ_SPEECH = 9001
+        private const val REQ_CAST = 9002
     }
 }

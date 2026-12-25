@@ -1,8 +1,11 @@
 package com.local.firetvbrowser
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.DataInputStream
 import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.DatagramPacket
@@ -17,6 +20,7 @@ import java.util.concurrent.Executors
 class LocalRemoteServer(
     private val port: Int = 8080,
     private val udpMousePort: Int = 8081,
+    private val castPort: Int = 8082,
     private val listener: RemoteActionListener
 ) {
 
@@ -29,11 +33,14 @@ class LocalRemoteServer(
         fun onVoiceText(text: String)
         fun onTypeText(text: String, submit: Boolean)
         fun onMouseEvent(dx: Float, dy: Float, click: Boolean, scrollY: Int)
+        fun onCastFrame(bitmap: Bitmap)
+        fun onCastStopped()
     }
 
     @Volatile
     private var running = false
     private var serverSocket: ServerSocket? = null
+    private var castServerSocket: ServerSocket? = null
     private var udpSocket: DatagramSocket? = null
     private val executor = Executors.newCachedThreadPool()
 
@@ -84,6 +91,46 @@ class LocalRemoteServer(
                 // Socket closed on stop()
             }
         }
+        // Dedicated TCP stream receiver for Phone-to-FireTV Screen Cast (port 8082)
+        executor.execute {
+            try {
+                val cs = ServerSocket(castPort)
+                castServerSocket = cs
+                while (running) {
+                    val client = cs.accept()
+                    executor.execute { handleCastClient(client) }
+                }
+            } catch (_: Exception) {
+                // Socket closed on stop()
+            }
+        }
+    }
+
+    private fun handleCastClient(socket: Socket) {
+        try {
+            socket.use { s ->
+                s.tcpNoDelay = true
+                s.soTimeout = 10000
+                val dis = DataInputStream(s.getInputStream())
+                val opts = BitmapFactory.Options().apply {
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                while (running) {
+                    val frameLen = dis.readInt()
+                    if (frameLen <= 0 || frameLen > 4_000_000) break
+                    val frameBytes = ByteArray(frameLen)
+                    dis.readFully(frameBytes)
+                    val bmp = BitmapFactory.decodeByteArray(frameBytes, 0, frameLen, opts)
+                    if (bmp != null) {
+                        listener.onCastFrame(bmp)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Phone stopped casting or disconnected
+        } finally {
+            listener.onCastStopped()
+        }
     }
 
     fun stop() {
@@ -93,10 +140,15 @@ class LocalRemoteServer(
         } catch (_: Exception) {
         }
         try {
+            castServerSocket?.close()
+        } catch (_: Exception) {
+        }
+        try {
             udpSocket?.close()
         } catch (_: Exception) {
         }
         serverSocket = null
+        castServerSocket = null
         udpSocket = null
     }
 

@@ -33,6 +33,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ProgressBar
@@ -58,6 +59,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webContainer: FrameLayout
     private lateinit var webViewHost: FrameLayout
     private lateinit var fullscreenContainer: FrameLayout
+    private lateinit var castOverlay: FrameLayout
+    private lateinit var castImageView: ImageView
     private lateinit var progressBar: ProgressBar
     private lateinit var etUrl: EditText
     private lateinit var btnShortcuts: Button
@@ -113,6 +116,8 @@ class MainActivity : AppCompatActivity() {
         webContainer = findViewById(R.id.webContainer)
         webViewHost = findViewById(R.id.webViewHost)
         fullscreenContainer = findViewById(R.id.fullscreenContainer)
+        castOverlay = findViewById(R.id.castOverlay)
+        castImageView = findViewById(R.id.castImageView)
         progressBar = findViewById(R.id.progressBar)
         etUrl = findViewById(R.id.etUrl)
         btnShortcuts = findViewById(R.id.btnShortcuts)
@@ -993,6 +998,28 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
+
+                override fun onCastFrame(bitmap: Bitmap) {
+                    runOnUiThread {
+                        if (castOverlay.visibility != View.VISIBLE) {
+                            clearCursorHolds()
+                            cursorView.visibility = View.GONE
+                            castOverlay.visibility = View.VISIBLE
+                            castOverlay.bringToFront()
+                        }
+                        castImageView.setImageBitmap(bitmap)
+                    }
+                }
+
+                override fun onCastStopped() {
+                    runOnUiThread {
+                        castOverlay.visibility = View.GONE
+                        castImageView.setImageDrawable(null)
+                        if (cursorMode && customView == null) {
+                            cursorView.visibility = View.VISIBLE
+                        }
+                    }
+                }
             }
         )
         remoteServer = server
@@ -1011,7 +1038,7 @@ class MainActivity : AppCompatActivity() {
         val wv = currentWebView() ?: return
         val quoted = JSONObject.quote(text)
         val doSubmit = if (submit) "true" else "false"
-        // Inject text directly into whichever input/textarea/contentEditable the user clicked on TV!
+        // Explicitly clear existing text first, then write new text into the exact box the cursor clicked!
         val js = """
             (function() {
               var text = $quoted;
@@ -1019,11 +1046,18 @@ class MainActivity : AppCompatActivity() {
               var isEditable = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
               if (!isEditable) return false;
               if (el.isContentEditable) {
+                el.textContent = '';
                 el.textContent = text;
               } else {
                 var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
                 var setter = Object.getOwnPropertyDescriptor(proto, 'value');
-                if (setter && setter.set) { setter.set.call(el, text); } else { el.value = text; }
+                if (setter && setter.set) {
+                  setter.set.call(el, '');
+                  setter.set.call(el, text);
+                } else {
+                  el.value = '';
+                  el.value = text;
+                }
               }
               el.dispatchEvent(new Event('input', { bubbles: true }));
               el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1168,6 +1202,10 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
+            castOverlay.visibility == View.VISIBLE -> {
+                castOverlay.visibility = View.GONE
+                castImageView.setImageDrawable(null)
+            }
             customView != null -> {
                 currentWebView()?.webChromeClient?.onHideCustomView()
             }

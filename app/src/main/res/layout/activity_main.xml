@@ -144,6 +144,23 @@
             android:visibility="gone" />
     </LinearLayout>
 
+    <!-- Fullscreen Phone Screen Cast overlay (fitCenter auto-adapts portrait & landscape!) -->
+    <FrameLayout
+        android:id="@+id/castOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000"
+        android:elevation="20dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/castImageView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="Phone Screen Cast"
+            android:scaleType="fitCenter" />
+    </FrameLayout>
+
     <!-- Full-window floating cursor (can click tabs, × close, toolbar & web pages) -->
     <View
         android:id="@+id/cursorView"

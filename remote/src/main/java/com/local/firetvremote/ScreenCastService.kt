@@ -1,0 +1,250 @@
+package com.local.firetvremote
+
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.util.DisplayMetrics
+import android.view.WindowManager
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.net.Socket
+import java.util.concurrent.atomic.AtomicBoolean
+
+class ScreenCastService : Service() {
+
+    private var mediaProjection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private var captureThread: HandlerThread? = null
+    private var captureHandler: Handler? = null
+    private var socket: Socket? = null
+    private var dos: DataOutputStream? = null
+
+    private val streaming = AtomicBoolean(false)
+    private var tvIp: String = "192.168.1.7"
+    private var lastFrameSentAt = 0L
+
+    private var curWidth = 0
+    private var curHeight = 0
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        startForeground(NOTIF_ID, buildNotification())
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopCastingAndSelf()
+            return START_NOT_STICKY
+        }
+
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+            ?: Activity.RESULT_CANCELED
+        @Suppress("DEPRECATION")
+        val data = intent?.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
+        tvIp = intent?.getStringExtra(EXTRA_TV_IP)?.takeIf { it.isNotBlank() } ?: "192.168.1.7"
+
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            stopCastingAndSelf()
+            return START_NOT_STICKY
+        }
+
+        val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val projection = mgr.getMediaProjection(resultCode, data)
+        if (projection == null) {
+            stopCastingAndSelf()
+            return START_NOT_STICKY
+        }
+        mediaProjection = projection
+        projection.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                stopCastingAndSelf()
+            }
+        }, Handler(mainLooper))
+
+        captureThread = HandlerThread("PhoneCastCapture").apply { start() }
+        captureHandler = Handler(captureThread!!.looper)
+        streaming.set(true)
+        isCasting = true
+
+        captureHandler?.post {
+            try {
+                val sock = Socket(tvIp, CAST_PORT).apply { tcpNoDelay = true }
+                socket = sock
+                dos = DataOutputStream(sock.getOutputStream())
+                setupVirtualDisplayForCurrentOrientation()
+            } catch (_: Exception) {
+                stopCastingAndSelf()
+            }
+        }
+
+        return START_NOT_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!streaming.get()) return
+        // Automatically switch Portrait <-> Landscape stream when user rotates phone!
+        captureHandler?.postDelayed({
+            if (streaming.get()) {
+                setupVirtualDisplayForCurrentOrientation()
+            }
+        }, 180)
+    }
+
+    private fun setupVirtualDisplayForCurrentOrientation() {
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        val dm = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(dm)
+
+        val maxSide = 960
+        val scale = (maxSide.toFloat() / maxOf(dm.widthPixels, dm.heightPixels)).coerceAtMost(1f)
+        val w = ((dm.widthPixels * scale).toInt()).coerceAtLeast(320) and -2
+        val h = ((dm.heightPixels * scale).toInt()).coerceAtLeast(320) and -2
+
+        if (w == curWidth && h == curHeight && virtualDisplay != null) return
+        curWidth = w
+        curHeight = h
+
+        virtualDisplay?.release()
+        imageReader?.close()
+
+        val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+        imageReader = reader
+        reader.setOnImageAvailableListener({ ir ->
+            if (!streaming.get()) return@setOnImageAvailableListener
+            val image = try {
+                ir.acquireLatestImage()
+            } catch (_: Exception) {
+                null
+            } ?: return@setOnImageAvailableListener
+
+            try {
+                val now = System.currentTimeMillis()
+                // ~15 fps cap to keep Wi-Fi & Fire TV Stick smooth
+                if (now - lastFrameSentAt < 65) return@setOnImageAvailableListener
+                lastFrameSentAt = now
+
+                val plane = image.planes[0]
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * w
+                val paddedWidth = w + rowPadding / pixelStride
+
+                val rawBmp = Bitmap.createBitmap(paddedWidth, h, Bitmap.Config.ARGB_8888)
+                rawBmp.copyPixelsFromBuffer(buffer)
+                val cropped = if (paddedWidth != w) {
+                    Bitmap.createBitmap(rawBmp, 0, 0, w, h).also { rawBmp.recycle() }
+                } else {
+                    rawBmp
+                }
+
+                val baos = ByteArrayOutputStream(64 * 1024)
+                cropped.compress(Bitmap.CompressFormat.JPEG, 62, baos)
+                cropped.recycle()
+
+                val bytes = baos.toByteArray()
+                val out = dos ?: return@setOnImageAvailableListener
+                synchronized(out) {
+                    out.writeInt(bytes.size)
+                    out.write(bytes)
+                    out.flush()
+                }
+            } catch (_: Exception) {
+                stopCastingAndSelf()
+            } finally {
+                image.close()
+            }
+        }, captureHandler)
+
+        virtualDisplay = mediaProjection?.createVirtualDisplay(
+            "FireTVCast",
+            w,
+            h,
+            dm.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            reader.surface,
+            null,
+            captureHandler
+        )
+    }
+
+    private fun stopCastingAndSelf() {
+        if (!streaming.getAndSet(false) && !isCasting) {
+            stopSelf()
+            return
+        }
+        isCasting = false
+        try { virtualDisplay?.release() } catch (_: Exception) {}
+        try { imageReader?.close() } catch (_: Exception) {}
+        try { mediaProjection?.stop() } catch (_: Exception) {}
+        try { dos?.close() } catch (_: Exception) {}
+        try { socket?.close() } catch (_: Exception) {}
+        virtualDisplay = null
+        imageReader = null
+        mediaProjection = null
+        dos = null
+        socket = null
+        captureThread?.quitSafely()
+        captureThread = null
+        captureHandler = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun buildNotification(): Notification {
+        val channelId = "phone_cast_channel"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(
+                NotificationChannel(channelId, "Screen Cast", NotificationManager.IMPORTANCE_LOW)
+            )
+            return Notification.Builder(this, channelId)
+                .setContentTitle("Casting to Fire TV")
+                .setContentText("Re-open TV Remote app to stop casting")
+                .setSmallIcon(R.drawable.ic_remote_launcher)
+                .build()
+        }
+        @Suppress("DEPRECATION")
+        return Notification.Builder(this)
+            .setContentTitle("Casting to Fire TV")
+            .setSmallIcon(R.drawable.ic_remote_launcher)
+            .build()
+    }
+
+    override fun onDestroy() {
+        stopCastingAndSelf()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_STOP = "com.local.firetvremote.STOP_CAST"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+        const val EXTRA_TV_IP = "tv_ip"
+        private const val CAST_PORT = 8082
+        private const val NOTIF_ID = 5051
+
+        @Volatile
+        var isCasting: Boolean = false
+    }
+}
