@@ -139,6 +139,24 @@ class RemoteActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnHome).setOnClickListener {
             vibrateTap(it); sendKey("home")
         }
+        findViewById<Button>(R.id.btnRw10).setOnClickListener {
+            vibrateTap(it); sendKey("media_rw10")
+        }
+        findViewById<Button>(R.id.btnPlayPause).setOnClickListener {
+            vibrateTap(it); sendKey("media_play_pause")
+        }
+        findViewById<Button>(R.id.btnFf10).setOnClickListener {
+            vibrateTap(it); sendKey("media_ff10")
+        }
+        findViewById<Button>(R.id.btnMute).setOnClickListener {
+            vibrateTap(it); sendKey("vol_mute")
+        }
+        findViewById<Button>(R.id.btnVolDown).setOnClickListener {
+            vibrateTap(it); sendKey("vol_down")
+        }
+        findViewById<Button>(R.id.btnVolUp).setOnClickListener {
+            vibrateTap(it); sendKey("vol_up")
+        }
         findViewById<Button>(R.id.btnPrevTab).setOnClickListener {
             vibrateTap(it); sendKey("prev_tab")
         }

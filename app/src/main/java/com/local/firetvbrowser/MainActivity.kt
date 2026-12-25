@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -23,9 +24,11 @@ import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.io.ByteArrayInputStream
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -88,6 +91,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var tabCountSnapshot: Int = 1
     private var pageTextZoom: Int = 90
+    @Volatile
+    private var adBlockEnabled: Boolean = true
 
     private var remoteServer: LocalRemoteServer? = null
 
@@ -96,9 +101,9 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         rootContainer = findViewById(R.id.rootContainer)
-        pageTextZoom = getSharedPreferences("firetv_browser_prefs", MODE_PRIVATE)
-            .getInt("text_zoom_v2", 90)
-            .coerceIn(70, 150)
+        val prefs = getSharedPreferences("firetv_browser_prefs", MODE_PRIVATE)
+        pageTextZoom = prefs.getInt("text_zoom_v2", 90).coerceIn(70, 150)
+        adBlockEnabled = prefs.getBoolean("adblock_enabled", true)
         toolbar = findViewById(R.id.toolbar)
         tabStripScroll = findViewById(R.id.tabStripScroll)
         tabStrip = findViewById(R.id.tabStrip)
@@ -232,8 +237,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun selectTab(index: Int, focusCloseTabIndex: Int? = null) {
         if (index !in tabs.indices) return
+        val previous = tabs.getOrNull(activeTabIndex)
         activeTabIndex = index
         val active = tabs[index]
+        // Pause background tabs so they don't eat Fire TV RAM/CPU while surfing or watching video
+        if (previous != null && previous != active) {
+            previous.webView.onPause()
+        }
+        active.webView.onResume()
         webViewHost.removeAllViews()
         (active.webView.parent as? ViewGroup)?.removeView(active.webView)
         webViewHost.addView(
@@ -306,11 +317,32 @@ class MainActivity : AppCompatActivity() {
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
         webView.setInitialScale(0)
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+        }
+        settings.allowFileAccess = false
 
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                if (adBlockEnabled) {
+                    val host = request?.url?.host?.lowercase().orEmpty()
+                    if (isBlockedAdHost(host)) {
+                        return WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            ByteArrayInputStream(ByteArray(0))
+                        )
+                    }
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -543,17 +575,19 @@ class MainActivity : AppCompatActivity() {
         val zoomInId = 1004
         val zoomOutId = 1005
         val zoomResetId = 1006
+        val adBlockId = 1007
 
         menu.add(Menu.NONE, addId, 100, "+ Add shortcut...")
         menu.add(Menu.NONE, saveCurrentId, 101, "★ Bookmark current page")
         if (shortcuts.isNotEmpty()) {
             menu.add(Menu.NONE, removeId, 102, "Remove shortcut...")
         }
-        menu.add(Menu.NONE, zoomInId, 103, "Zoom + (now ${pageTextZoom}%)")
-        menu.add(Menu.NONE, zoomOutId, 104, "Zoom -")
-        menu.add(Menu.NONE, zoomResetId, 105, "Zoom Reset (90%)")
+        menu.add(Menu.NONE, adBlockId, 103, if (adBlockEnabled) "Speed Ad-Block: ON" else "Speed Ad-Block: OFF")
+        menu.add(Menu.NONE, zoomInId, 104, "Zoom + (now ${pageTextZoom}%)")
+        menu.add(Menu.NONE, zoomOutId, 105, "Zoom -")
+        menu.add(Menu.NONE, zoomResetId, 106, "Zoom Reset (90%)")
         if (tabs.size > 1) {
-            menu.add(Menu.NONE, closeCurrentTabId, 106, "× Close current tab")
+            menu.add(Menu.NONE, closeCurrentTabId, 107, "× Close current tab")
         }
 
         popup.setOnMenuItemClickListener { menuItem ->
@@ -567,6 +601,19 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 removeId -> showRemoveShortcutDialog()
+                adBlockId -> {
+                    adBlockEnabled = !adBlockEnabled
+                    getSharedPreferences("firetv_browser_prefs", MODE_PRIVATE)
+                        .edit()
+                        .putBoolean("adblock_enabled", adBlockEnabled)
+                        .apply()
+                    Toast.makeText(
+                        this,
+                        if (adBlockEnabled) "Speed Ad-Block ON (faster browsing)" else "Speed Ad-Block OFF",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    currentWebView()?.reload()
+                }
                 zoomInId -> applyTextZoom(pageTextZoom + 10)
                 zoomOutId -> applyTextZoom(pageTextZoom - 10)
                 zoomResetId -> applyTextZoom(90)
@@ -845,6 +892,12 @@ class MainActivity : AppCompatActivity() {
                             "cursor" -> toggleCursorMode()
                             "voice" -> startVoiceInput()
                             "overlay" -> launchOverlayMode()
+                            "media_play_pause" -> controlHtmlVideo("toggle")
+                            "media_rw10" -> controlHtmlVideo("rw10")
+                            "media_ff10" -> controlHtmlVideo("ff10")
+                            "vol_up" -> adjustTvVolume(AudioManager.ADJUST_RAISE)
+                            "vol_down" -> adjustTvVolume(AudioManager.ADJUST_LOWER)
+                            "vol_mute" -> adjustTvVolume(AudioManager.ADJUST_TOGGLE_MUTE)
                         }
                     }
                 }
@@ -902,6 +955,67 @@ class MainActivity : AppCompatActivity() {
         )
         remoteServer = server
         server.start()
+    }
+
+    private fun controlHtmlVideo(cmd: String) {
+        val wv = currentWebView() ?: return
+        val js = when (cmd) {
+            "toggle" -> """
+                (function(){
+                  var v = document.querySelector('video');
+                  if (!v) return false;
+                  if (v.paused) v.play(); else v.pause();
+                  return true;
+                })();
+            """.trimIndent()
+            "rw10" -> """
+                (function(){
+                  var v = document.querySelector('video');
+                  if (!v) return false;
+                  v.currentTime = Math.max(0, (v.currentTime || 0) - 10);
+                  return true;
+                })();
+            """.trimIndent()
+            "ff10" -> """
+                (function(){
+                  var v = document.querySelector('video');
+                  if (!v) return false;
+                  var d = isFinite(v.duration) ? v.duration : (v.currentTime + 10);
+                  v.currentTime = Math.min(d, (v.currentTime || 0) + 10);
+                  return true;
+                })();
+            """.trimIndent()
+            else -> return
+        }
+        wv.evaluateJavascript(js) { res ->
+            if (res != "true" && cmd == "toggle") {
+                sendKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            }
+        }
+    }
+
+    private fun adjustTvVolume(direction: Int) {
+        val am = getSystemService(AUDIO_SERVICE) as? AudioManager ?: return
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+    }
+
+    private fun isBlockedAdHost(host: String): Boolean {
+        if (host.isEmpty()) return false
+        for (pattern in BLOCKED_AD_DOMAINS) {
+            if (host == pattern || host.endsWith(".$pattern")) return true
+        }
+        return false
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            tabs.forEachIndexed { idx, tab ->
+                if (idx != activeTabIndex) {
+                    tab.webView.clearCache(false)
+                }
+            }
+        }
     }
 
     private fun sendKey(keyCode: Int) {
@@ -986,5 +1100,38 @@ class MainActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_URL = "extra_url"
         private const val REQ_VOICE_INPUT = 7001
+
+        // Common heavy ad/tracker/popup domains blocked to keep Fire TV browsing & video smooth
+        private val BLOCKED_AD_DOMAINS = setOf(
+            "doubleclick.net",
+            "googlesyndication.com",
+            "googleadservices.com",
+            "googletagservices.com",
+            "googletagmanager.com",
+            "google-analytics.com",
+            "adnxs.com",
+            "adsystem.com",
+            "adservice.google.com",
+            "popads.net",
+            "popcash.net",
+            "propellerads.com",
+            "adsterra.com",
+            "highperformanceformat.com",
+            "effectivegatecpm.com",
+            "profitableratecpm.com",
+            "exoclick.com",
+            "juicyads.com",
+            "taboola.com",
+            "outbrain.com",
+            "mgid.com",
+            "onclickads.net",
+            "trafficjunky.net",
+            "monetag.com",
+            "hilltopads.net",
+            "acscdn.com",
+            "tsyndicate.com",
+            "realsrv.com",
+            "adskeeper.co.uk"
+        )
     }
 }
