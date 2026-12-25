@@ -104,6 +104,9 @@ class RemoteActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnSpeak).setOnClickListener {
             vibrateTap(it); startPhoneVoice()
         }
+        findViewById<Button>(R.id.btnTypeHere).setOnClickListener {
+            vibrateTap(it); sendTypeText(submit = true)
+        }
         findViewById<Button>(R.id.btnOpenHere).setOnClickListener {
             vibrateTap(it); sendLink(newTab = false)
         }
@@ -112,8 +115,8 @@ class RemoteActivity : AppCompatActivity() {
         }
 
         etLink.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_GO) {
-                sendLink(newTab = false)
+            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_GO) {
+                sendTypeText(submit = true)
                 true
             } else {
                 false
@@ -257,6 +260,20 @@ class RemoteActivity : AppCompatActivity() {
                 )
             }
         }
+    }
+
+    private fun sendTypeText(submit: Boolean) {
+        val text = etLink.text?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) {
+            Toast.makeText(this, "Type text first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        postJson(
+            "/api/type",
+            JSONObject().put("text", text).put("submit", submit),
+            successToast = "Typed in TV box"
+        )
+        etLink.setText("")
     }
 
     private fun sendLink(newTab: Boolean) {

@@ -93,6 +93,8 @@ class MainActivity : AppCompatActivity() {
     private var pageTextZoom: Int = 90
     @Volatile
     private var adBlockEnabled: Boolean = true
+    @Volatile
+    private var desktopMode: Boolean = false
 
     private var remoteServer: LocalRemoteServer? = null
 
@@ -104,6 +106,7 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences("firetv_browser_prefs", MODE_PRIVATE)
         pageTextZoom = prefs.getInt("text_zoom_v2", 90).coerceIn(70, 150)
         adBlockEnabled = prefs.getBoolean("adblock_enabled", true)
+        desktopMode = prefs.getBoolean("desktop_mode", false)
         toolbar = findViewById(R.id.toolbar)
         tabStripScroll = findViewById(R.id.tabStripScroll)
         tabStrip = findViewById(R.id.tabStrip)
@@ -313,8 +316,16 @@ class MainActivity : AppCompatActivity() {
         settings.setSupportMultipleWindows(true)
         settings.javaScriptCanOpenWindowsAutomatically = true
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        settings.userAgentString =
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        if (desktopMode) {
+            settings.userAgentString =
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        } else {
+            // Native WebView UA loads fast lightweight mobile pages (huge speedup for YouTube/Google on Fire TV!)
+            settings.userAgentString = WebSettings.getDefaultUserAgent(this)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            settings.offscreenPreRaster = true
+        }
         webView.setInitialScale(0)
         // Keep WebView at default LAYER_TYPE_NONE (Activity is hardwareAccelerated="true").
         // Setting LAYER_TYPE_HARDWARE on a WebView forces offscreen backing textures on Fire OS,
@@ -582,6 +593,7 @@ class MainActivity : AppCompatActivity() {
         val zoomOutId = 1005
         val zoomResetId = 1006
         val adBlockId = 1007
+        val siteModeId = 1008
 
         menu.add(Menu.NONE, addId, 100, "+ Add shortcut...")
         menu.add(Menu.NONE, saveCurrentId, 101, "★ Bookmark current page")
@@ -589,11 +601,12 @@ class MainActivity : AppCompatActivity() {
             menu.add(Menu.NONE, removeId, 102, "Remove shortcut...")
         }
         menu.add(Menu.NONE, adBlockId, 103, if (adBlockEnabled) "Speed Ad-Block: ON" else "Speed Ad-Block: OFF")
-        menu.add(Menu.NONE, zoomInId, 104, "Zoom + (now ${pageTextZoom}%)")
-        menu.add(Menu.NONE, zoomOutId, 105, "Zoom -")
-        menu.add(Menu.NONE, zoomResetId, 106, "Zoom Reset (90%)")
+        menu.add(Menu.NONE, siteModeId, 104, if (desktopMode) "Site Mode: Desktop (switch to Fast)" else "Site Mode: Fast Mobile")
+        menu.add(Menu.NONE, zoomInId, 105, "Zoom + (now ${pageTextZoom}%)")
+        menu.add(Menu.NONE, zoomOutId, 106, "Zoom -")
+        menu.add(Menu.NONE, zoomResetId, 107, "Zoom Reset (90%)")
         if (tabs.size > 1) {
-            menu.add(Menu.NONE, closeCurrentTabId, 107, "× Close current tab")
+            menu.add(Menu.NONE, closeCurrentTabId, 108, "× Close current tab")
         }
 
         popup.setOnMenuItemClickListener { menuItem ->
@@ -616,6 +629,25 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(
                         this,
                         if (adBlockEnabled) "Speed Ad-Block ON (faster browsing)" else "Speed Ad-Block OFF",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    currentWebView()?.reload()
+                }
+                siteModeId -> {
+                    desktopMode = !desktopMode
+                    getSharedPreferences("firetv_browser_prefs", MODE_PRIVATE)
+                        .edit()
+                        .putBoolean("desktop_mode", desktopMode)
+                        .apply()
+                    val ua = if (desktopMode) {
+                        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                    } else {
+                        WebSettings.getDefaultUserAgent(this)
+                    }
+                    tabs.forEach { it.webView.settings.userAgentString = ua }
+                    Toast.makeText(
+                        this,
+                        if (desktopMode) "Desktop Mode ON" else "Fast Mobile Mode ON (much faster!)",
                         Toast.LENGTH_SHORT
                     ).show()
                     currentWebView()?.reload()
@@ -931,6 +963,10 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread { applyVoiceInput(text) }
                 }
 
+                override fun onTypeText(text: String, submit: Boolean) {
+                    runOnUiThread { typeIntoFocusedBox(text, submit) }
+                }
+
                 override fun onMouseEvent(dx: Float, dy: Float, click: Boolean, scrollY: Int) {
                     runOnUiThread {
                         if (scrollY != 0) {
@@ -961,6 +997,53 @@ class MainActivity : AppCompatActivity() {
         )
         remoteServer = server
         server.start()
+    }
+
+    private fun typeIntoFocusedBox(text: String, submit: Boolean) {
+        // If user focused the app's own URL bar, type straight into it
+        if (etUrl.hasFocus()) {
+            etUrl.setText(text)
+            etUrl.setSelection(text.length)
+            if (submit) loadInputUrl()
+            return
+        }
+
+        val wv = currentWebView() ?: return
+        val quoted = JSONObject.quote(text)
+        val doSubmit = if (submit) "true" else "false"
+        // Inject text directly into whichever input/textarea/contentEditable the user clicked on TV!
+        val js = """
+            (function() {
+              var text = $quoted;
+              var el = document.activeElement;
+              var isEditable = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+              if (!isEditable) return false;
+              if (el.isContentEditable) {
+                el.textContent = text;
+              } else {
+                var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                var setter = Object.getOwnPropertyDescriptor(proto, 'value');
+                if (setter && setter.set) { setter.set.call(el, text); } else { el.value = text; }
+              }
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+              if ($doSubmit) {
+                var form = el.closest('form');
+                if (form) form.submit();
+              }
+              return true;
+            })();
+        """.trimIndent()
+
+        wv.evaluateJavascript(js) { res ->
+            if (res != "true") {
+                Toast.makeText(
+                    this,
+                    "Pehle TV par kisi textbox mein click karo (cursor se)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
     }
 
     private fun controlHtmlVideo(cmd: String) {

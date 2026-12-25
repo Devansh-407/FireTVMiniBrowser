@@ -27,6 +27,7 @@ class LocalRemoteServer(
         fun onAddShortcut(label: String, url: String)
         fun onRemoveShortcut(index: Int)
         fun onVoiceText(text: String)
+        fun onTypeText(text: String, submit: Boolean)
         fun onMouseEvent(dx: Float, dy: Float, click: Boolean, scrollY: Int)
     }
 
@@ -167,6 +168,12 @@ class LocalRemoteServer(
                 method == "POST" && path == "/api/voice" -> {
                     val text = extractJsonOrParam(body, query, "text")
                     if (text.isNotBlank()) listener.onVoiceText(text)
+                    writeResponse(out, 200, "application/json", """{"ok":true}""")
+                }
+                method == "POST" && path == "/api/type" -> {
+                    val text = extractJsonOrParam(body, query, "text")
+                    val submit = extractJsonOrParam(body, query, "submit") == "true"
+                    if (text.isNotBlank()) listener.onTypeText(text, submit)
                     writeResponse(out, 200, "application/json", """{"ok":true}""")
                 }
                 method == "POST" && path == "/api/shortcut/add" -> {
