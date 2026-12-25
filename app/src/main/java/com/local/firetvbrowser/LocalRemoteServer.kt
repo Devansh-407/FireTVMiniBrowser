@@ -2,8 +2,8 @@ package com.local.firetvbrowser
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import org.json.JSONArray
 import org.json.JSONObject
@@ -137,38 +137,34 @@ class LocalRemoteServer(
                     AudioFormat.ENCODING_PCM_16BIT
                 ).coerceAtLeast(4096)
 
-                track = AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                            .build()
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(sampleRate)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build()
-                    )
-                    .setBufferSizeInBytes(minBuf * 2)
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .build()
+                @Suppress("DEPRECATION")
+                val audioTrack = AudioTrack(
+                    AudioManager.STREAM_MUSIC,
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf * 2,
+                    AudioTrack.MODE_STREAM
+                )
+                track = audioTrack
+                if (audioTrack.state != AudioTrack.STATE_INITIALIZED) {
+                    return
+                }
 
-                track?.play()
+                audioTrack.play()
                 val input = s.getInputStream()
                 val buf = ByteArray(4096)
                 while (running) {
                     val n = input.read(buf)
                     if (n <= 0) break
-                    track?.write(buf, 0, n)
+                    audioTrack.write(buf, 0, n)
                 }
             }
-        } catch (_: Exception) {
-            // Audio stream ended
+        } catch (_: Throwable) {
+            // Audio stream ended or unsupported — never crash TV app!
         } finally {
-            try { track?.stop() } catch (_: Exception) {}
-            try { track?.release() } catch (_: Exception) {}
+            try { track?.stop() } catch (_: Throwable) {}
+            try { track?.release() } catch (_: Throwable) {}
         }
     }
 
@@ -194,8 +190,8 @@ class LocalRemoteServer(
                     }
                 }
             }
-        } catch (_: Exception) {
-            // Phone stopped casting or disconnected
+        } catch (_: Throwable) {
+            // Phone stopped casting or disconnected — never crash TV app!
         } finally {
             listener.onCastStopped()
         }
