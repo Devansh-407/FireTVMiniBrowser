@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg_bar"
+    android:orientation="vertical"
+    android:padding="2dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="34dp"
+        android:background="#0F172A"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="6dp"
+        android:paddingEnd="6dp">
+
+        <TextView
+            android:id="@+id/tvOverlayTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:text="Mini Browser Overlay"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/btnOverlayExpand"
+            style="@style/ToolbarBtn"
+            android:layout_height="26dp"
+            android:minWidth="28dp"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:text="↗"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnOverlayClose"
+            style="@style/ToolbarBtn"
+            android:layout_height="26dp"
+            android:minWidth="28dp"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:text="✕"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <WebView
+        android:id="@+id/overlayWebView"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+</LinearLayout>
