@@ -2,6 +2,9 @@ package com.local.firetvbrowser
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -21,6 +24,7 @@ class LocalRemoteServer(
     private val port: Int = 8080,
     private val udpMousePort: Int = 8081,
     private val castPort: Int = 8082,
+    private val audioCastPort: Int = 8083,
     private val listener: RemoteActionListener
 ) {
 
@@ -41,6 +45,7 @@ class LocalRemoteServer(
     private var running = false
     private var serverSocket: ServerSocket? = null
     private var castServerSocket: ServerSocket? = null
+    private var audioCastServerSocket: ServerSocket? = null
     private var udpSocket: DatagramSocket? = null
     private val executor = Executors.newCachedThreadPool()
 
@@ -104,6 +109,67 @@ class LocalRemoteServer(
                 // Socket closed on stop()
             }
         }
+        // Dedicated TCP PCM audio receiver for Phone-to-FireTV Cast Audio (port 8083)
+        executor.execute {
+            try {
+                val acs = ServerSocket(audioCastPort)
+                audioCastServerSocket = acs
+                while (running) {
+                    val client = acs.accept()
+                    executor.execute { handleAudioCastClient(client) }
+                }
+            } catch (_: Exception) {
+                // Socket closed on stop()
+            }
+        }
+    }
+
+    private fun handleAudioCastClient(socket: Socket) {
+        var track: AudioTrack? = null
+        try {
+            socket.use { s ->
+                s.tcpNoDelay = true
+                s.soTimeout = 0
+                val sampleRate = 44100
+                val minBuf = AudioTrack.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(4096)
+
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf * 2)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+
+                track?.play()
+                val input = s.getInputStream()
+                val buf = ByteArray(4096)
+                while (running) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    track?.write(buf, 0, n)
+                }
+            }
+        } catch (_: Exception) {
+            // Audio stream ended
+        } finally {
+            try { track?.stop() } catch (_: Exception) {}
+            try { track?.release() } catch (_: Exception) {}
+        }
     }
 
     private fun handleCastClient(socket: Socket) {
@@ -146,11 +212,16 @@ class LocalRemoteServer(
         } catch (_: Exception) {
         }
         try {
+            audioCastServerSocket?.close()
+        } catch (_: Exception) {
+        }
+        try {
             udpSocket?.close()
         } catch (_: Exception) {
         }
         serverSocket = null
         castServerSocket = null
+        audioCastServerSocket = null
         udpSocket = null
     }
 

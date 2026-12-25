@@ -1,9 +1,11 @@
 package com.local.firetvremote
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -22,6 +24,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -257,9 +260,32 @@ class RemoteActivity : AppCompatActivity() {
     }
 
     private fun requestScreenCast() {
+        // Ask RECORD_AUDIO on Android 10+ so phone media audio casts to Fire TV too
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), REQ_AUDIO_PERM)
+            return
+        }
+        launchScreenCastPrompt()
+    }
+
+    private fun launchScreenCastPrompt() {
         val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         @Suppress("DEPRECATION")
         startActivityForResult(mgr.createScreenCaptureIntent(), REQ_CAST)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_AUDIO_PERM) {
+            // Proceed to cast either way (with audio if allowed, video-only if denied)
+            launchScreenCastPrompt()
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -547,5 +573,6 @@ class RemoteActivity : AppCompatActivity() {
         private const val KEY_IP = "tv_ip"
         private const val REQ_SPEECH = 9001
         private const val REQ_CAST = 9002
+        private const val REQ_AUDIO_PERM = 9003
     }
 }

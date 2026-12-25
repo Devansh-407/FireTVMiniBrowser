@@ -1,19 +1,27 @@
 package com.local.firetvremote
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import androidx.core.content.ContextCompat
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -35,6 +43,9 @@ class ScreenCastService : Service() {
     private var captureHandler: Handler? = null
     private var socket: Socket? = null
     private var dos: DataOutputStream? = null
+    private var audioSocket: Socket? = null
+    private var audioRecord: AudioRecord? = null
+    private var audioThread: Thread? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     private val streaming = AtomicBoolean(false)
@@ -98,6 +109,7 @@ class ScreenCastService : Service() {
                 socket = sock
                 dos = DataOutputStream(sock.getOutputStream())
                 setupVirtualDisplayForCurrentOrientation()
+                startAudioCaptureIfAllowed(projection)
             } catch (_: Exception) {
                 stopCastingAndSelf()
             }
@@ -225,6 +237,72 @@ class ScreenCastService : Service() {
         try { oldReader?.close() } catch (_: Exception) {}
     }
 
+    @SuppressLint("MissingPermission")
+    private fun startAudioCaptureIfAllowed(projection: MediaProjection) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val hasPerm = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasPerm) return
+
+        val thread = Thread({
+            var recorder: AudioRecord? = null
+            var sock: Socket? = null
+            try {
+                val sampleRate = 44100
+                val config = AudioPlaybackCaptureConfiguration.Builder(projection)
+                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                    .build()
+
+                val minBuf = AudioRecord.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(4096)
+
+                recorder = AudioRecord.Builder()
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf * 2)
+                    .setAudioPlaybackCaptureConfig(config)
+                    .build()
+                audioRecord = recorder
+
+                sock = Socket(tvIp, AUDIO_CAST_PORT).apply { tcpNoDelay = true }
+                audioSocket = sock
+                val out = sock.getOutputStream()
+
+                recorder.startRecording()
+                val buf = ByteArray(4096)
+                while (streaming.get()) {
+                    val n = recorder.read(buf, 0, buf.size)
+                    if (n > 0) {
+                        out.write(buf, 0, n)
+                    } else if (n < 0) {
+                        break
+                    }
+                }
+            } catch (_: Exception) {
+                // Keep video cast running even if audio capture fails or is blocked by DRM
+            } finally {
+                try { recorder?.stop() } catch (_: Exception) {}
+                try { recorder?.release() } catch (_: Exception) {}
+                try { sock?.close() } catch (_: Exception) {}
+                audioRecord = null
+                audioSocket = null
+            }
+        }, "PhoneCastAudio")
+        audioThread = thread
+        thread.start()
+    }
+
     private fun stopCastingAndSelf() {
         if (!streaming.getAndSet(false) && !isCasting) {
             stopSelf()
@@ -236,6 +314,12 @@ class ScreenCastService : Service() {
         try { mediaProjection?.stop() } catch (_: Exception) {}
         try { dos?.close() } catch (_: Exception) {}
         try { socket?.close() } catch (_: Exception) {}
+        try { audioRecord?.stop() } catch (_: Exception) {}
+        try { audioRecord?.release() } catch (_: Exception) {}
+        try { audioSocket?.close() } catch (_: Exception) {}
+        audioRecord = null
+        audioSocket = null
+        audioThread = null
         try {
             wakeLock?.let { if (it.isHeld) it.release() }
         } catch (_: Exception) {}
@@ -283,6 +367,7 @@ class ScreenCastService : Service() {
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_TV_IP = "tv_ip"
         private const val CAST_PORT = 8082
+        private const val AUDIO_CAST_PORT = 8083
         private const val NOTIF_ID = 5051
 
         @Volatile
